@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
                 }.collectAsState(initial = "Idle")
 
                 var selectedTab by remember { mutableIntStateOf(0) } // 0=Pending, 1=Activity
+                var summaryScope by remember { mutableStateOf("fy") } // "fy" | "month"
                 var showSettings by remember { mutableStateOf(false) }
                 var showQuickCash by remember { mutableStateOf(false) }
                 var showPastSmsDialog by remember { mutableStateOf(false) }
@@ -112,6 +113,16 @@ class MainActivity : ComponentActivity() {
                 var recentItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
                 var summary by remember { mutableStateOf<SummaryDto?>(null) }
                 var refreshError by remember { mutableStateOf<String?>(null) }
+
+                fun currentIndianFy(): String {
+                    val now = ZonedDateTime.now(ZoneId.of("Asia/Kolkata"))
+                    val year = now.year
+                    return if (now.monthValue >= 4) {
+                        "FY${year}-${(year + 1) % 100}"
+                    } else {
+                        "FY${year - 1}-${year % 100}"
+                    }
+                }
 
                 suspend fun refresh() {
                     val api = ApiClientFactory.create(context) ?: return
@@ -136,7 +147,12 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            Triple(api.getPending(), api.getRecent(), api.getSummary())
+                            val summaryResp = if (summaryScope == "fy") {
+                                api.getSummary(fy = currentIndianFy())
+                            } else {
+                                api.getSummary()
+                            }
+                            Triple(api.getPending(), api.getRecent(), summaryResp)
                         }
                         pendingItems = p
                         recentItems = r
@@ -152,7 +168,7 @@ class MainActivity : ComponentActivity() {
                     scope.launch { refresh() }
                 }
 
-                LaunchedEffect(showSettings) {
+                LaunchedEffect(showSettings, summaryScope) {
                     if (!showSettings) refresh()
                 }
 
@@ -270,6 +286,8 @@ class MainActivity : ComponentActivity() {
                                 ActivityScreen(
                                     summary = summary,
                                     recentItems = recentItems,
+                                    summaryScope = summaryScope,
+                                    onScopeChange = { summaryScope = it },
                                 )
                             }
                         }

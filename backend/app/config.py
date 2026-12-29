@@ -39,15 +39,15 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 5
-    ota_latest_version_name: str = "1.1.3"
+    ota_latest_version_code: int = 6
+    ota_latest_version_name: str = "1.1.4"
     ota_download_url: str = (
-        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.3-test.1/app-release.apk"
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.4-test.1/app-release.apk"
     )
-    ota_sha256: str = "0c0e721e3a835d6c49040f77f31e93af3d9d3f0f4671c12527e682c076dc07d4"
+    ota_sha256: str = "ae7450adbdae2e65d891427658061c1f23cfe67e1f9f348e6b5d28354f26d1c9"
     ota_release_notes: str = (
-        "Auto bank/card/wallet detection from Indian DLT SMS, live account refresh & inline "
-        "+ Add Bank/Card Account form, TRAI DLT header fix, and timestamp polish."
+        "Fix receipt upload Drive quota & Gemini structured JSON format, fix concurrent Sheets SSL 500s, "
+        "default Activity to Full Tax Year (FY2026-27) with This Month toggle, and polish Settings layout."
     )
 
     # Limits

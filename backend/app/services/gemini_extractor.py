@@ -148,7 +148,8 @@ class GeminiInteractionsExtractor:
             system_instruction=build_system_prompt(accounts, categories),
             input=contents,
             response_format={
-                "type": "json",
+                "type": "text",
+                "mime_type": "application/json",
                 "schema": GeminiExtractionResult.model_json_schema(),
             },
         )
@@ -158,8 +159,16 @@ class GeminiInteractionsExtractor:
         parsed.expenses = post_validate_items(parsed.expenses, logged_by, accounts)
 
         usage = getattr(interaction, "usage", None)
-        tokens_in = int(getattr(usage, "input_tokens", 0) or 0)
-        tokens_out = int(getattr(usage, "output_tokens", 0) or 0)
+        tokens_in = int(
+            getattr(usage, "total_input_tokens", None)
+            or getattr(usage, "input_tokens", 0)
+            or 0
+        )
+        tokens_out = int(
+            getattr(usage, "total_output_tokens", None)
+            or getattr(usage, "output_tokens", 0)
+            or 0
+        )
         cost = round(
             (tokens_in / 1_000_000) * _INPUT_COST_PER_M
             + (tokens_out / 1_000_000) * _OUTPUT_COST_PER_M,

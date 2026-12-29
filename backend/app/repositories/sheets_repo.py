@@ -5,6 +5,8 @@ No row indices are cached across calls. Updates resolve rows by scanning tx_id/r
 
 from __future__ import annotations
 
+import ssl
+import threading
 import time
 from typing import Any
 
@@ -43,15 +45,25 @@ def _split_csv(val: Any) -> list[str]:
 class GoogleSheetsRepository(BaseExpenseRepository):
     def __init__(self, spreadsheet_id: str, cache_ttl_seconds: int = 300) -> None:
         import google.auth
-        from googleapiclient.discovery import build
 
         self.spreadsheet_id = spreadsheet_id
         self.cache_ttl_seconds = cache_ttl_seconds
         creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/spreadsheets"])
-        self._sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
+        self._creds = creds
+        self._local = threading.local()
         self._accounts_cache: tuple[float, list[AccountRecord]] | None = None
         self._categories_cache: tuple[float, list[CategoryRecord]] | None = None
         self._known_hashes: set[str] | None = None
+
+    @property
+    def _sheets(self) -> Any:
+        from googleapiclient.discovery import build
+
+        client = getattr(self._local, "sheets", None)
+        if client is None:
+            client = build("sheets", "v4", credentials=self._creds, cache_discovery=False)
+            self._local.sheets = client
+        return client
 
     def _exec_with_retry(self, fn: Any, max_attempts: int = 5) -> Any:
         from googleapiclient.errors import HttpError
@@ -62,9 +74,17 @@ class GoogleSheetsRepository(BaseExpenseRepository):
                 return fn()
             except HttpError as exc:
                 status = getattr(getattr(exc, "resp", None), "status", 0)
-                if status in {429, 500, 503} and attempt < max_attempts - 1:
+                if status in {429, 500, 502, 503} and attempt < max_attempts - 1:
                     time.sleep(delay)
                     delay = min(delay * 2.0, 16.0)
+                    continue
+                raise
+            except (ssl.SSLError, OSError, TimeoutError):
+                # Discard the thread-local httplib2 socket so the next attempt opens a fresh TLS session.
+                self._local.sheets = None
+                if attempt < max_attempts - 1:
+                    time.sleep(delay)
+                    delay = min(delay * 2.0, 8.0)
                     continue
                 raise
 
@@ -292,10 +312,15 @@ class GoogleSheetsRepository(BaseExpenseRepository):
                 data.append({"range": f"'01_Raw_Events'!G{idx}", "values": [[ev.raw_text]]})
                 updated += 1
         if data:
-            self._sheets.spreadsheets().values().batchUpdate(
-                spreadsheetId=self.spreadsheet_id,
-                body={"valueInputOption": "USER_ENTERED", "data": data},
-            ).execute()
+            self._exec_with_retry(
+                lambda: self._sheets.spreadsheets()
+                .values()
+                .batchUpdate(
+                    spreadsheetId=self.spreadsheet_id,
+                    body={"valueInputOption": "USER_ENTERED", "data": data},
+                )
+                .execute()
+            )
         return updated
 
     def append_extracted_items(self, items: list[StoredExtractedItem]) -> None:
@@ -510,12 +535,17 @@ class GoogleSheetsRepository(BaseExpenseRepository):
             )
             if existing_name == lock_name and existing_holder != holder and now < expires_at:
                 return False
-        self._sheets.spreadsheets().values().update(
-            spreadsheetId=self.spreadsheet_id,
-            range=lock_cell,
-            valueInputOption="RAW",
-            body={"values": [[lock_name, holder, str(now + ttl_seconds)]]},
-        ).execute()
+        self._exec_with_retry(
+            lambda: self._sheets.spreadsheets()
+            .values()
+            .update(
+                spreadsheetId=self.spreadsheet_id,
+                range=lock_cell,
+                valueInputOption="RAW",
+                body={"values": [[lock_name, holder, str(now + ttl_seconds)]]},
+            )
+            .execute()
+        )
         self.append_audit_log(
             AuditLogEntry(
                 log_id=f"lock-{int(now)}",
@@ -531,7 +561,12 @@ class GoogleSheetsRepository(BaseExpenseRepository):
         lock_cell = "'09_Audit_And_Sync_Log'!N1:P1"
         rows = self._get_rows(lock_cell)
         if rows and len(rows[0]) >= 2 and str(rows[0][1]) == holder:
-            self._sheets.spreadsheets().values().clear(
-                spreadsheetId=self.spreadsheet_id,
-                range=lock_cell,
-            ).execute()
+            self._exec_with_retry(
+                lambda: self._sheets.spreadsheets()
+                .values()
+                .clear(
+                    spreadsheetId=self.spreadsheet_id,
+                    range=lock_cell,
+                )
+                .execute()
+            )

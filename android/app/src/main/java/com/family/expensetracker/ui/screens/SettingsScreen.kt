@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -75,6 +76,7 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -151,7 +153,10 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Dynamic Wallpaper Colors (Charts stay locked)")
+                    Text(
+                        text = "Dynamic Wallpaper Colors (Charts stay locked)",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
                     Switch(
                         checked = dynamicColor,
                         onCheckedChange = {
@@ -190,7 +195,10 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Enable Notification Listener")
+                    Text(
+                        text = "Enable Notification Listener",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
                     Switch(
                         checked = nlsEnabled,
                         onCheckedChange = {

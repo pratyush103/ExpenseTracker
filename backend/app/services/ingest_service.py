@@ -158,17 +158,27 @@ class IngestService:
             )
             return skip_event, [], [], audit, [], False, "", "SKIPPED_CREDIT"
 
-        # Archive media to Drive when present.
+        # Archive media to Drive when present (best-effort so personal Drive quota errors
+        # on service accounts never block Gemini Tier-2 extraction).
         drive_file_id = ""
         drive_file_url = ""
         if file_bytes:
             file_name = request.file_name or f"receipt-{uuid.uuid4().hex[:8]}"
             mime_type = request.mime_type or "application/octet-stream"
-            drive_file_id, drive_file_url = self.drive.upload_receipt(
-                file_bytes=file_bytes,
-                file_name=file_name,
-                mime_type=mime_type,
-            )
+            try:
+                drive_file_id, drive_file_url = self.drive.upload_receipt(
+                    file_bytes=file_bytes,
+                    file_name=file_name,
+                    mime_type=mime_type,
+                )
+            except Exception as exc:
+                log_event(
+                    logger,
+                    "drive_upload_skipped",
+                    level="WARNING",
+                    file_name=file_name,
+                    error=str(exc)[:200],
+                )
 
         raw_event_id = f"raw-{uuid.uuid4().hex[:10]}"
         extracted_items: list[ExtractedExpenseItem] = []

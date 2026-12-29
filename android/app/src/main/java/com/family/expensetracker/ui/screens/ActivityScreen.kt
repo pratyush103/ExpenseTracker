@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,6 +33,8 @@ import com.family.expensetracker.ui.theme.TabularHeroStyle
 fun ActivityScreen(
     summary: SummaryDto?,
     recentItems: List<StagedTransactionDto>,
+    summaryScope: String = "fy",
+    onScopeChange: (String) -> Unit = {},
 ) {
     val finColors = LocalFinancialColors.current
 
@@ -42,6 +45,19 @@ fun ActivityScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = summaryScope == "fy",
+                    onClick = { onScopeChange("fy") },
+                    label = { Text("Full Tax Year (FY)") },
+                )
+                FilterChip(
+                    selected = summaryScope == "month",
+                    onClick = { onScopeChange("month") },
+                    label = { Text("This Month") },
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Card(
                 modifier = Modifier.fillMaxWidth(),

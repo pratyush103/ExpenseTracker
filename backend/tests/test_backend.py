@@ -411,8 +411,8 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 5
-    assert data["version_name"] == "1.1.3"
+    assert data["version_code"] == 6
+    assert data["version_name"] == "1.1.4"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
 
@@ -642,3 +642,64 @@ def test_reparse_pending_cleans_sms_and_keeps_thermal_bill_pending():
     img_tx = repo.get_staged_transaction("tx-img-1")
     assert img_tx is not None
     assert img_tx.status == TxStatus.PENDING_CLARIFICATION
+
+
+def test_receipt_upload_survives_drive_storage_quota_exceeded():
+    class QuotaFailingDrive(NoopDriveRepository):
+        def upload_receipt(self, file_bytes, file_name, mime_type):
+            raise RuntimeError("403 storageQuotaExceeded: Service Accounts do not have storage quota")
+
+    royal_china = GeminiExtractionResult(
+        expenses=[
+            ExtractedExpenseItem(
+                tx_datetime_ist="2026-12-27 20:56:00",
+                merchant_raw="ROYAL CHINA VT",
+                merchant_canonical="Royal China VT",
+                category="Dining & Food",
+                amount_subtotal=1720.00,
+                tax_amount=94.60,
+                optional_charge_amount=172.00,
+                amount_gross=1987.00,
+                amount_net=1987.00,
+                payment_mode=None,
+                account_id=None,
+                tx_type=TxType.EXPENSE,
+            )
+        ]
+    )
+    settings = Settings(
+        environment="test",
+        storage_backend="memory",
+        device_tokens_json='{"tok-p1":"p1"}',
+        members_json='{"p1":"Pratyush","p2":"Utkarsh","p3":"Dipashri"}',
+        raw_sms_retention_days=400,
+    )
+    repo = InMemoryExpenseRepository()
+    app = create_app(
+        settings=settings,
+        repo=repo,
+        drive=QuotaFailingDrive(),
+        gemini=FakeGeminiExtractor(royal_china),
+    )
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SHARE_IMAGE",
+            "file_name": "royal_china.jpg",
+            "mime_type": "image/jpeg",
+            "file_base64": base64.b64encode(b"royal-china-bytes").decode("ascii"),
+            "timestamp_ist": "2026-12-27 20:56:00",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["clarification_needed"] is True
+    assert data["status"] == TxStatus.PENDING_CLARIFICATION.value
+    tx = repo.get_staged_transaction(data["tx_ids"][0])
+    assert tx is not None
+    assert tx.merchant_canonical == "Royal China VT"
+    assert tx.amount_net == 1987.00
+    assert tx.drive_file_url == ""

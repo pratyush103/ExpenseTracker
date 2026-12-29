@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import threading
 from abc import ABC, abstractmethod
+from typing import Any
 
 
 class BaseDriveRepository(ABC):
@@ -31,11 +33,20 @@ class NoopDriveRepository(BaseDriveRepository):
 class GoogleDriveRepository(BaseDriveRepository):
     def __init__(self, folder_id: str) -> None:
         import google.auth
-        from googleapiclient.discovery import build
 
         self.folder_id = folder_id
-        creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/drive.file"])
-        self._drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+        self._creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/drive.file"])
+        self._local = threading.local()
+
+    @property
+    def _drive(self) -> Any:
+        from googleapiclient.discovery import build
+
+        client = getattr(self._local, "drive", None)
+        if client is None:
+            client = build("drive", "v3", credentials=self._creds, cache_discovery=False)
+            self._local.drive = client
+        return client
 
     def upload_receipt(
         self,
@@ -52,6 +63,7 @@ class GoogleDriveRepository(BaseDriveRepository):
                 body={"name": file_name, "parents": [self.folder_id]},
                 media_body=media,
                 fields="id, webViewLink",
+                supportsAllDrives=True,
             )
             .execute()
         )
