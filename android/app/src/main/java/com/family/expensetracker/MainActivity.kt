@@ -11,13 +11,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.PendingActions
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -37,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.family.expensetracker.data.local.AppDatabase
 import com.family.expensetracker.data.local.PendingCaptureEntity
 import com.family.expensetracker.data.local.SecurePrefs
@@ -46,6 +50,7 @@ import com.family.expensetracker.data.remote.StagedTransactionDto
 import com.family.expensetracker.data.remote.SummaryDto
 import com.family.expensetracker.data.worker.IngestUploadWorker
 import com.family.expensetracker.notification.ClarificationNotifier
+import com.family.expensetracker.ui.components.PastSmsBackfillDialog
 import com.family.expensetracker.ui.components.QuickCashSheet
 import com.family.expensetracker.ui.screens.ActivityScreen
 import com.family.expensetracker.ui.screens.PendingScreen
@@ -94,10 +99,14 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 val db = remember { AppDatabase.get(context) }
                 val queuedCount by db.captureDao().observeQueuedCount().collectAsState(initial = 0)
+                val syncStatus by remember(context) {
+                    IngestUploadWorker.observeWorkState(context)
+                }.collectAsState(initial = "Idle")
 
                 var selectedTab by remember { mutableIntStateOf(0) } // 0=Pending, 1=Activity
                 var showSettings by remember { mutableStateOf(false) }
                 var showQuickCash by remember { mutableStateOf(false) }
+                var showPastSmsDialog by remember { mutableStateOf(false) }
                 var pendingItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
                 var recentItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
                 var summary by remember { mutableStateOf<SummaryDto?>(null) }
@@ -114,6 +123,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                fun triggerSyncNow() {
+                    IngestUploadWorker.syncNow(context)
+                    scope.launch { refresh() }
+                }
+
                 LaunchedEffect(showSettings) {
                     if (!showSettings) refresh()
                 }
@@ -121,6 +135,10 @@ class MainActivity : ComponentActivity() {
                 if (showSettings) {
                     SettingsScreen(
                         prefs = prefs,
+                        queuedOfflineCount = queuedCount,
+                        syncStatus = syncStatus,
+                        onSyncNow = ::triggerSyncNow,
+                        onOpenPastSms = { showPastSmsDialog = true },
                         onThemeChanged = { dyn, dark ->
                             dynamicColor = dyn
                             darkOverride = dark
@@ -135,6 +153,16 @@ class MainActivity : ComponentActivity() {
                                     Text(if (selectedTab == 0) "Pending Review" else "Business Activity")
                                 },
                                 actions = {
+                                    IconButton(onClick = ::triggerSyncNow) {
+                                        if (syncStatus == "Syncing…") {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.Sync, contentDescription = "Sync Now")
+                                        }
+                                    }
                                     IconButton(onClick = { showSettings = true }) {
                                         Icon(Icons.Default.Settings, contentDescription = "Settings")
                                     }
@@ -178,6 +206,9 @@ class MainActivity : ComponentActivity() {
                                 PendingScreen(
                                     pendingItems = pendingItems,
                                     queuedOfflineCount = queuedCount,
+                                    syncStatus = syncStatus,
+                                    onSyncNow = ::triggerSyncNow,
+                                    onOpenPastSms = { showPastSmsDialog = true },
                                     onPickAccount = { item ->
                                         startActivity(
                                             Intent(context, AccountPickerActivity::class.java).apply {
@@ -239,6 +270,15 @@ class MainActivity : ComponentActivity() {
                             },
                         )
                     }
+                }
+
+                if (showPastSmsDialog) {
+                    PastSmsBackfillDialog(
+                        onDismiss = { showPastSmsDialog = false },
+                        onCompleted = {
+                            scope.launch { refresh() }
+                        },
+                    )
                 }
             }
         }

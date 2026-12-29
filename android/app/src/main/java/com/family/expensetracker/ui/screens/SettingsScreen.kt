@@ -45,6 +45,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     prefs: SecurePrefs,
+    queuedOfflineCount: Int,
+    syncStatus: String,
+    onSyncNow: () -> Unit,
+    onOpenPastSms: () -> Unit,
     onThemeChanged: (dynamicEnabled: Boolean, darkOverride: String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -195,6 +199,32 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Open Android Notification Access") }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Sync & Historical SMS Backfill", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "WorkManager: $syncStatus • Queued offline: $queuedOfflineCount",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onSyncNow,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Sync Now") }
+                    OutlinedButton(
+                        onClick = onOpenPastSms,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Fetch Past SMS") }
+                }
             }
         }
 

@@ -8,12 +8,16 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.family.expensetracker.data.local.AppDatabase
 import com.family.expensetracker.data.remote.ApiClientFactory
 import com.family.expensetracker.data.remote.IngestRequestDto
 import com.family.expensetracker.notification.ClarificationNotifier
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -72,7 +76,7 @@ class IngestUploadWorker(
     }
 
     companion object {
-        private const val WORK_NAME = "expense_ingest_upload"
+        internal const val WORK_NAME = "expense_ingest_upload"
 
         fun enqueue(context: Context) {
             val req = OneTimeWorkRequestBuilder<IngestUploadWorker>()
@@ -88,6 +92,43 @@ class IngestUploadWorker(
                 ExistingWorkPolicy.APPEND_OR_REPLACE,
                 req,
             )
+        }
+
+        fun syncNow(context: Context) {
+            val req = OneTimeWorkRequestBuilder<IngestUploadWorker>()
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build()
+                )
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                req,
+            )
+            MetadataSyncWorker.enqueue(context)
+        }
+
+        fun observeWorkState(context: Context): Flow<String> {
+            return WorkManager.getInstance(context)
+                .getWorkInfosForUniqueWorkFlow(WORK_NAME)
+                .map { infos ->
+                    val latest = infos.firstOrNull() ?: return@map "Idle"
+                    when (latest.state) {
+                        WorkInfo.State.RUNNING -> "Syncing…"
+                        WorkInfo.State.ENQUEUED -> if (latest.runAttemptCount > 0) {
+                            "Retry scheduled"
+                        } else {
+                            "Waiting for network"
+                        }
+                        WorkInfo.State.BLOCKED -> "Waiting for network"
+                        WorkInfo.State.SUCCEEDED -> "Synced"
+                        WorkInfo.State.FAILED -> "Retry scheduled"
+                        WorkInfo.State.CANCELLED -> "Idle"
+                    }
+                }
         }
     }
 }

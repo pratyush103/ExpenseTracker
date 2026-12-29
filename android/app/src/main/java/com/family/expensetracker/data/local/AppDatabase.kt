@@ -60,6 +60,12 @@ interface CaptureDao {
     @Query("SELECT COUNT(*) FROM pending_captures WHERE uploaded = 0")
     fun observeQueuedCount(): Flow<Int>
 
+    @Query(
+        "SELECT COUNT(*) FROM pending_captures " +
+            "WHERE senderOrOrigin = :sender AND rawText = :body AND substr(timestampIst, 1, 16) = :minuteBucket"
+    )
+    suspend fun countMatchingSms(sender: String, body: String, minuteBucket: String): Int
+
     @Query("UPDATE pending_captures SET uploaded = 1 WHERE id = :id")
     suspend fun markUploaded(id: Long)
 

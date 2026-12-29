@@ -10,13 +10,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -34,6 +39,9 @@ import com.family.expensetracker.ui.theme.TabularAmountStyle
 fun PendingScreen(
     pendingItems: List<StagedTransactionDto>,
     queuedOfflineCount: Int,
+    syncStatus: String,
+    onSyncNow: () -> Unit,
+    onOpenPastSms: () -> Unit,
     onPickAccount: (StagedTransactionDto) -> Unit,
     onKeepBoth: (StagedTransactionDto) -> Unit,
     onRefresh: () -> Unit,
@@ -48,21 +56,52 @@ fun PendingScreen(
     ) {
         item {
             Spacer(Modifier.height(8.dp))
-            if (queuedOfflineCount > 0) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = finColors.offline.copy(alpha = 0.14f),
-                    ),
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (queuedOfflineCount > 0) {
+                        finColors.offline.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "$queuedOfflineCount capture(s) queued offline — WorkManager will sync automatically.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = finColors.offline,
-                        modifier = Modifier.padding(12.dp),
+                        text = if (queuedOfflineCount > 0) {
+                            "$queuedOfflineCount queued offline • Status: $syncStatus"
+                        } else {
+                            "Queue clear • Status: $syncStatus"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (queuedOfflineCount > 0) {
+                            finColors.offline
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onSyncNow,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sync Now")
+                        }
+                        OutlinedButton(
+                            onClick = onOpenPastSms,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Fetch Past SMS")
+                        }
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
             }
         }
 
