@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 *.env.local
+*.local.json
 *service-account*.json
 *credentials*.json
 token.json
