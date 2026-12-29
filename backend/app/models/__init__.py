@@ -193,6 +193,16 @@ class RankedAccountSuggestion(BaseModel):
     score: float
 
 
+class TxPreview(BaseModel):
+    tx_id: str
+    merchant_canonical: str
+    amount_net: float
+    tx_datetime_ist: str
+    category: str = ""
+    payment_mode: str | None = None
+    raw_text_snippet: str = ""
+
+
 class IngestResponse(BaseModel):
     raw_event_id: str
     tx_ids: list[str]
@@ -201,6 +211,21 @@ class IngestResponse(BaseModel):
     clarification_reason: str = ""
     ranked_accounts: list[RankedAccountSuggestion] = Field(default_factory=list)
     dedup_outcome: str = "NONE"
+    previews: list[TxPreview] = Field(default_factory=list)
+
+
+class BatchIngestRequest(BaseModel):
+    items: list[IngestRequest] = Field(min_length=1, max_length=50)
+
+
+class BatchIngestResponse(BaseModel):
+    processed: int
+    skipped_dups: int
+    skipped_credits: int = 0
+    failed: int = 0
+    clarification_needed_count: int
+    tx_ids: list[str] = Field(default_factory=list)
+    previews: list[TxPreview] = Field(default_factory=list)
 
 
 class SplitLeg(BaseModel):

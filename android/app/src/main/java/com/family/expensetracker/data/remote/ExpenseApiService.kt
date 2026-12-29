@@ -22,6 +22,9 @@ interface ExpenseApiService {
     @POST("api/ingest")
     suspend fun ingest(@Body request: IngestRequestDto): IngestResponseDto
 
+    @POST("api/ingest/batch")
+    suspend fun ingestBatch(@Body request: BatchIngestRequestDto): BatchIngestResponseDto
+
     @GET("api/accounts")
     suspend fun getAccounts(
         @Header("If-None-Match") ifNoneMatch: String? = null,

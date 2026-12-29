@@ -51,10 +51,32 @@ class GoogleSheetsRepository(BaseExpenseRepository):
         self._sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
         self._accounts_cache: tuple[float, list[AccountRecord]] | None = None
         self._categories_cache: tuple[float, list[CategoryRecord]] | None = None
+        self._known_hashes: set[str] | None = None
+
+    def _exec_with_retry(self, fn: Any, max_attempts: int = 5) -> Any:
+        from googleapiclient.errors import HttpError
+
+        delay = 1.0
+        for attempt in range(max_attempts):
+            try:
+                return fn()
+            except HttpError as exc:
+                status = getattr(getattr(exc, "resp", None), "status", 0)
+                if status in {429, 500, 503} and attempt < max_attempts - 1:
+                    time.sleep(delay)
+                    delay = min(delay * 2.0, 16.0)
+                    continue
+                raise
+
+    def _ensure_known_hashes(self) -> set[str]:
+        if self._known_hashes is None:
+            col = self._get_rows("'01_Raw_Events'!E2:E")
+            self._known_hashes = {str(r[0]) for r in col if r and r[0]}
+        return self._known_hashes
 
     def _get_rows(self, rng: str) -> list[list[Any]]:
-        resp = (
-            self._sheets.spreadsheets()
+        resp = self._exec_with_retry(
+            lambda: self._sheets.spreadsheets()
             .values()
             .get(spreadsheetId=self.spreadsheet_id, range=rng)
             .execute()
@@ -64,13 +86,18 @@ class GoogleSheetsRepository(BaseExpenseRepository):
     def _append_rows(self, rng: str, rows: list[list[Any]]) -> None:
         if not rows:
             return
-        self._sheets.spreadsheets().values().append(
-            spreadsheetId=self.spreadsheet_id,
-            range=rng,
-            valueInputOption="USER_ENTERED",
-            insertDataOption="INSERT_ROWS",
-            body={"values": rows},
-        ).execute()
+        self._exec_with_retry(
+            lambda: self._sheets.spreadsheets()
+            .values()
+            .append(
+                spreadsheetId=self.spreadsheet_id,
+                range=rng,
+                valueInputOption="USER_ENTERED",
+                insertDataOption="INSERT_ROWS",
+                body={"values": rows},
+            )
+            .execute()
+        )
 
     def _find_row_number_by_id(self, tab: str, target_id: str) -> int | None:
         """Scan column A only to stay resilient against concurrent row insertions/sorts."""
@@ -167,13 +194,29 @@ class GoogleSheetsRepository(BaseExpenseRepository):
         )
 
     def find_raw_event_by_hash(self, payload_sha256: str) -> RawEventRecord | None:
-        for ev in self.list_raw_events():
-            if ev.payload_sha256 == payload_sha256:
-                return ev
-        return None
+        known = self._ensure_known_hashes()
+        if payload_sha256 not in known:
+            return None
+        return RawEventRecord(
+            raw_event_id="existing-cached",
+            received_at_ist=format_ist(),
+            source_channel=SourceChannel.SMS,
+            logged_by="cache",
+            payload_sha256=payload_sha256,
+            status=RawEventStatus.PARSED,
+        )
 
     def append_raw_event(self, event: RawEventRecord) -> None:
         self._append_rows("'01_Raw_Events'!A:M", [self._raw_to_row(event)])
+        self._ensure_known_hashes().add(event.payload_sha256)
+
+    def append_raw_events_batch(self, events: list[RawEventRecord]) -> None:
+        if not events:
+            return
+        self._append_rows("'01_Raw_Events'!A:M", [self._raw_to_row(e) for e in events])
+        known = self._ensure_known_hashes()
+        for e in events:
+            known.add(e.payload_sha256)
 
     def update_raw_event(self, event: RawEventRecord) -> None:
         row_num = self._find_row_number_by_id("01_Raw_Events", event.raw_event_id)
@@ -319,6 +362,11 @@ class GoogleSheetsRepository(BaseExpenseRepository):
     def append_staged_transaction(self, tx: StagedTransaction) -> None:
         self._append_rows("'03_Staging_Reconciled'!A:AB", [self._tx_to_row(tx)])
 
+    def append_staged_transactions_batch(self, txs: list[StagedTransaction]) -> None:
+        if not txs:
+            return
+        self._append_rows("'03_Staging_Reconciled'!A:AB", [self._tx_to_row(t) for t in txs])
+
     def update_staged_transaction(
         self,
         tx: StagedTransaction,
@@ -349,21 +397,29 @@ class GoogleSheetsRepository(BaseExpenseRepository):
         ).execute()
 
     def append_audit_log(self, entry: AuditLogEntry) -> None:
-        row = [
-            entry.log_id,
-            entry.timestamp_ist,
-            entry.component,
-            entry.action,
-            entry.raw_event_id,
-            entry.tx_id,
-            entry.gemini_tokens_in,
-            entry.gemini_tokens_out,
-            entry.est_cost_usd,
-            entry.dedup_outcome,
-            entry.status,
-            entry.details,
+        self.append_audit_logs_batch([entry])
+
+    def append_audit_logs_batch(self, entries: list[AuditLogEntry]) -> None:
+        if not entries:
+            return
+        rows = [
+            [
+                e.log_id,
+                e.timestamp_ist,
+                e.component,
+                e.action,
+                e.raw_event_id,
+                e.tx_id,
+                e.gemini_tokens_in,
+                e.gemini_tokens_out,
+                e.est_cost_usd,
+                e.dedup_outcome,
+                e.status,
+                e.details,
+            ]
+            for e in entries
         ]
-        self._append_rows("'09_Audit_And_Sync_Log'!A:L", [row])
+        self._append_rows("'09_Audit_And_Sync_Log'!A:L", rows)
 
     def acquire_job_lock(self, lock_name: str, holder: str, ttl_seconds: int = 300) -> bool:
         lock_cell = "'09_Audit_And_Sync_Log'!N1:P1"

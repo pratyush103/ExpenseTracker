@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -18,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -47,8 +50,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Translucent notification clarification modal for assigning payer, payment account,
- * and inline ₹ amount/category edits with imePadding() keyboard safety.
+ * Translucent clarification modal showing full transaction context (merchant, date/time, original SMS)
+ * immediately from Intent extras while refreshing live transaction state from the API.
  */
 class AccountPickerActivity : ComponentActivity() {
 
@@ -57,6 +60,15 @@ class AccountPickerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val txId = intent.getStringExtra(ClarificationNotifier.EXTRA_TX_ID).orEmpty()
         val notifId = intent.getIntExtra(ClarificationNotifier.EXTRA_NOTIFICATION_ID, 0)
+        val extraMerchant = intent.getStringExtra(ClarificationNotifier.EXTRA_MERCHANT).orEmpty()
+        val extraAmount = if (intent.hasExtra(ClarificationNotifier.EXTRA_AMOUNT)) {
+            intent.getDoubleExtra(ClarificationNotifier.EXTRA_AMOUNT, 0.0)
+        } else null
+        val extraDateTime = intent.getStringExtra(ClarificationNotifier.EXTRA_DATETIME).orEmpty()
+        val extraRawText = intent.getStringExtra(ClarificationNotifier.EXTRA_RAW_TEXT).orEmpty()
+        val extraCategory = intent.getStringExtra(ClarificationNotifier.EXTRA_CATEGORY).orEmpty()
+        val extraPaymentMode = intent.getStringExtra(ClarificationNotifier.EXTRA_PAYMENT_MODE).orEmpty()
+
         val prefs = SecurePrefs(applicationContext)
 
         setContent {
@@ -65,31 +77,50 @@ class AccountPickerActivity : ComponentActivity() {
                 var tx by remember { mutableStateOf<StagedTransactionDto?>(null) }
                 var accounts by remember { mutableStateOf<List<CachedAccountEntity>>(emptyList()) }
                 var selectedAccountId by remember { mutableStateOf("") }
-                var selectedMode by remember { mutableStateOf("UPI") }
+                var selectedMode by remember { mutableStateOf(extraPaymentMode.ifBlank { "UPI" }) }
                 var payer by remember { mutableStateOf(prefs.activeMemberId) }
-                var amountText by remember { mutableStateOf("") }
-                var category by remember { mutableStateOf("Dining & Food") }
+                var merchantDisplay by remember { mutableStateOf(extraMerchant.ifBlank { "Assign Payment Account" }) }
+                var dateTimeDisplay by remember { mutableStateOf(extraDateTime) }
+                var rawContextDisplay by remember { mutableStateOf(extraRawText) }
+                var amountText by remember { mutableStateOf(extraAmount?.let { "%.2f".format(it) }.orEmpty()) }
+                var category by remember { mutableStateOf(extraCategory.ifBlank { "Misc / Uncategorized" }) }
+                var isLoading by remember { mutableStateOf(true) }
                 var errorText by remember { mutableStateOf("") }
 
-                LaunchedEffect(txId) {
+                suspend fun loadTx() {
+                    isLoading = true
+                    errorText = ""
                     withContext(Dispatchers.IO) {
                         val db = AppDatabase.get(applicationContext)
                         accounts = db.metadataDao().getAccounts()
                         val api = ApiClientFactory.create(applicationContext)
-                        if (api != null) {
-                            runCatching {
-                                tx = api.getPending().firstOrNull { it.txId == txId }
-                                tx?.let {
-                                    amountText = it.amountNet.toString()
-                                    payer = it.payer
-                                    category = it.category
-                                    selectedAccountId = it.accountId.orEmpty()
-                                    selectedMode = it.paymentMode ?: "UPI"
-                                }
+                        if (api == null) {
+                            errorText = "API URL or token not configured in Settings."
+                            return@withContext
+                        }
+                        runCatching {
+                            val match = api.getPending().firstOrNull { it.txId == txId }
+                            if (match != null) {
+                                tx = match
+                                merchantDisplay = match.merchantCanonical
+                                dateTimeDisplay = match.txDatetimeIst
+                                if (rawContextDisplay.isBlank()) rawContextDisplay = match.notes
+                                amountText = "%.2f".format(match.amountNet)
+                                payer = match.payer
+                                category = match.category
+                                selectedAccountId = match.accountId.orEmpty()
+                                selectedMode = match.paymentMode ?: selectedMode
+                            } else {
+                                errorText = "Transaction not found in Pending (may already be resolved or synced)."
                             }
+                        }.onFailure { err ->
+                            errorText = "Could not load transaction: ${err.message ?: "Network / rate limit"}"
                         }
                     }
+                    isLoading = false
                 }
+
+                LaunchedEffect(txId) { loadTx() }
 
                 Box(
                     modifier = Modifier.fillMaxSize().padding(20.dp).imePadding(),
@@ -103,20 +134,47 @@ class AccountPickerActivity : ComponentActivity() {
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = tx?.merchantCanonical ?: "Assign Payment Account",
+                                text = merchantDisplay,
                                 style = MaterialTheme.typography.headlineSmall,
                             )
+
+                            // Always show transaction context card (date, mode, original SMS snippet)
+                            if (dateTimeDisplay.isNotBlank() || rawContextDisplay.isNotBlank()) {
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        if (dateTimeDisplay.isNotBlank()) {
+                                            Text(
+                                                text = "${dateTimeDisplay.take(16)} • ${category.substringBefore(" /")}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                        if (rawContextDisplay.isNotBlank()) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = rawContextDisplay,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
 
                             OutlinedTextField(
                                 value = amountText,
                                 onValueChange = { amountText = it },
-                                label = { Text("Final Amount (₹)") },
+                                label = { Text("Amount (₹) — edit only if wrong") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
 
-                            Text("Payer", style = MaterialTheme.typography.labelMedium)
+                            Text("Who Paid?", style = MaterialTheme.typography.labelMedium)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(
                                     "p1" to "Pratyush",
@@ -132,14 +190,14 @@ class AccountPickerActivity : ComponentActivity() {
                                 }
                             }
 
-                            Text("Account", style = MaterialTheme.typography.labelMedium)
+                            Text("Which Account?", style = MaterialTheme.typography.labelMedium)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 val fallback = if (accounts.isEmpty()) {
                                     listOf(
                                         CachedAccountEntity("p1_cash", "Pratyush Cash", "p1", "CASH", 10),
                                         CachedAccountEntity("p2_cash", "Utkarsh Cash", "p2", "CASH", 11),
                                         CachedAccountEntity("p3_cash", "Dipashri Cash", "p3", "CASH", 12),
-                                        CachedAccountEntity("shared_cash", "Business Cash", "shared", "CASH", 13),
+                                        CachedAccountEntity("shared_cash", "Business Petty Cash", "shared", "CASH", 13),
                                     )
                                 } else accounts
                                 fallback.forEach { acc ->
@@ -154,8 +212,20 @@ class AccountPickerActivity : ComponentActivity() {
                                 }
                             }
 
+                            if (isLoading) {
+                                Text(
+                                    text = "Loading live transaction details…",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+
                             if (errorText.isNotBlank()) {
                                 Text(errorText, color = MaterialTheme.colorScheme.error)
+                                OutlinedButton(
+                                    onClick = { scope.launch { loadTx() } },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("Retry Loading") }
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -168,7 +238,11 @@ class AccountPickerActivity : ComponentActivity() {
                                     onClick = {
                                         val currentTx = tx
                                         if (currentTx == null || selectedAccountId.isBlank()) {
-                                            errorText = "Select an account to confirm."
+                                            errorText = if (currentTx == null) {
+                                                "Tap Retry Loading before confirming."
+                                            } else {
+                                                "Select an account to confirm."
+                                            }
                                             return@Button
                                         }
                                         scope.launch {

@@ -133,6 +133,7 @@ object SmsBackfillScanner {
                         senderOrOrigin = sender,
                         rawText = body,
                         timestampIst = istTs,
+                        isBackfill = true,
                     )
                 )
                 newlyQueued += 1

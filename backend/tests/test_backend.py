@@ -409,7 +409,65 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 3
-    assert data["version_name"] == "1.1.1"
+    assert data["version_code"] == 4
+    assert data["version_name"] == "1.1.2"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
+
+
+def test_batch_ingest_previews_credit_skip_and_indian_sms_merchants():
+    client, repo, _ = _make_client()
+    resp = client.post(
+        "/api/ingest/batch",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "items": [
+                {
+                    "source_channel": "SMS",
+                    "sender_or_origin": "VA-YESBNK-S",
+                    "raw_text": "INR 12 debited from your YES BANK prepaid card on BEST YPP COLLECTION ACCOUNT Bal: INR 90.0.",
+                    "timestamp_ist": "2026-05-15 08:23:04",
+                },
+                {
+                    "source_channel": "SMS",
+                    "sender_or_origin": "JX-IRSMSa-S",
+                    "raw_text": "Rs.10.00 debited from your RWallet Account on May 15 2026 4:17PM . Available Balance Rs.3.00. Indian Railway",
+                    "timestamp_ist": "2026-05-15 16:17:56",
+                },
+                {
+                    "source_channel": "SMS",
+                    "sender_or_origin": "VA-PNBSMS-S",
+                    "raw_text": "A/c X0017 credited for INR 700.00 on 18-05-26 20:58:26 by UTKARSH thru UPI.AvlBal INR 907.58.-PNB",
+                    "timestamp_ist": "2026-05-18 20:58:50",
+                },
+                {
+                    "source_channel": "SMS",
+                    "sender_or_origin": "VA-PNBSMS-S",
+                    "raw_text": "A/c X0017 debited INR 663.00 Dt 18-05-26 21:01:26 to NIKHIL JOSHI thru UPI:613858529703.Bal INR 244.58.-PNB",
+                    "timestamp_ist": "2026-05-18 21:01:36",
+                },
+                # Duplicate of first item in same batch
+                {
+                    "source_channel": "SMS",
+                    "sender_or_origin": "VA-YESBNK-S",
+                    "raw_text": "INR 12 debited from your YES BANK prepaid card on BEST YPP COLLECTION ACCOUNT Bal: INR 90.0.",
+                    "timestamp_ist": "2026-05-15 08:23:04",
+                },
+            ]
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["processed"] == 3
+    assert data["skipped_credits"] == 1
+    assert data["skipped_dups"] == 1
+    assert len(data["previews"]) == 3
+
+    merchants = [p["merchant_canonical"] for p in data["previews"]]
+    assert "BEST YPP COLLECTION ACCOUNT" in merchants
+    assert "Indian Railways RWallet" in merchants
+    assert "NIKHIL JOSHI" in merchants
+    assert all("thru" not in m.lower() for m in merchants)
+    assert all(p["raw_text_snippet"] for p in data["previews"])
+    # Check wallet category auto-classification
+    assert any(p["category"] == "Transport / Cab / Toll / Metro" and p["payment_mode"] == "WALLET" for p in data["previews"])

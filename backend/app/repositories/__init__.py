@@ -40,6 +40,9 @@ class BaseExpenseRepository(ABC):
     def append_raw_event(self, event: RawEventRecord) -> None: ...
 
     @abstractmethod
+    def append_raw_events_batch(self, events: list[RawEventRecord]) -> None: ...
+
+    @abstractmethod
     def update_raw_event(self, event: RawEventRecord) -> None: ...
 
     @abstractmethod
@@ -61,6 +64,9 @@ class BaseExpenseRepository(ABC):
     def append_staged_transaction(self, tx: StagedTransaction) -> None: ...
 
     @abstractmethod
+    def append_staged_transactions_batch(self, txs: list[StagedTransaction]) -> None: ...
+
+    @abstractmethod
     def update_staged_transaction(
         self,
         tx: StagedTransaction,
@@ -69,6 +75,9 @@ class BaseExpenseRepository(ABC):
 
     @abstractmethod
     def append_audit_log(self, entry: AuditLogEntry) -> None: ...
+
+    @abstractmethod
+    def append_audit_logs_batch(self, entries: list[AuditLogEntry]) -> None: ...
 
     @abstractmethod
     def acquire_job_lock(self, lock_name: str, holder: str, ttl_seconds: int = 300) -> bool: ...

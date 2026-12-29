@@ -40,6 +40,7 @@ fun PendingScreen(
     pendingItems: List<StagedTransactionDto>,
     queuedOfflineCount: Int,
     syncStatus: String,
+    refreshError: String?,
     onSyncNow: () -> Unit,
     onOpenPastSms: () -> Unit,
     onPickAccount: (StagedTransactionDto) -> Unit,
@@ -105,7 +106,30 @@ fun PendingScreen(
             }
         }
 
-        if (pendingItems.isEmpty()) {
+        if (!refreshError.isNullOrBlank()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = finColors.error.copy(alpha = 0.14f),
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Could not load Pending items: $refreshError",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = finColors.error,
+                        )
+                        OutlinedButton(onClick = onRefresh) { Text("Retry") }
+                    }
+                }
+            }
+        }
+
+        if (pendingItems.isEmpty() && refreshError.isNullOrBlank()) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -171,6 +195,15 @@ fun PendingScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (item.notes.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = item.notes,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 3,
+                            )
+                        }
                         if (item.clarificationReason.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
                             Text(

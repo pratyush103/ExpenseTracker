@@ -34,8 +34,18 @@ _FASTAG_PLAZA_RE = re.compile(
 )
 
 _MERCHANT_AT_RE = re.compile(
-    r"(?:at|to|towards|info:?\s*)\s+([A-Za-z0-9][A-Za-z0-9 &.\-/']{1,45}?)"
-    r"(?:\s+on\s|\s+ref|\s+upi|\s+avl|\s+bal|\s+if not|\.|\(|$)",
+    r"(?:at|to|towards|on|info:?\s*)\s+([A-Za-z0-9][A-Za-z0-9 &.\-/']{1,45}?)"
+    r"(?:\s+thru\b|\s+via\b|\s+on\s|\s+ref\b|\s+upi\b|\s+avl\b|\s+bal\b|\s+if not|\.|\(|$)",
+    re.IGNORECASE,
+)
+
+_YESBANK_PREPAID_RE = re.compile(
+    r"yes\s*bank\s+prepaid\s+card\s+on\s+([A-Za-z0-9 &\-/]+?)(?:\s+bal:|\s+avl|\.|$)",
+    re.IGNORECASE,
+)
+
+_INCOMING_CREDIT_RE = re.compile(
+    r"\b(?:credited|received\s+(?:rs\.?|inr|₹)|deposited)\b",
     re.IGNORECASE,
 )
 
@@ -103,10 +113,18 @@ def _extract_primary_amount(text: str) -> float | None:
     return amounts[0] if amounts else None
 
 
+def is_incoming_credit_only(raw_text: str) -> bool:
+    """Return True for incoming credits/deposits that are NOT refunds/reversals."""
+    text = " ".join(raw_text.strip().split())
+    return bool(_INCOMING_CREDIT_RE.search(text)) and not bool(_REFUND_RE.search(text)) and not bool(_DEBIT_RE.search(text))
+
+
 def _detect_payment_mode(text: str, sender: str) -> PaymentMode | None:
     lower = f"{sender} {text}".lower()
     if "fastag" in lower or "toll" in lower:
         return PaymentMode.FASTAG
+    if "rwallet" in lower or "prepaid card" in lower:
+        return PaymentMode.WALLET
     if "upi" in lower or "vpa" in lower or "gpay" in lower or "phonepe" in lower:
         return PaymentMode.UPI
     if "credit card" in lower or "cc xx" in lower or "card ending" in lower:
@@ -230,6 +248,9 @@ def parse_tier1_sms(
     if not text:
         return None
 
+    if is_incoming_credit_only(text):
+        return None
+
     is_cc_bill = bool(_CC_BILL_PAYMENT_RE.search(text))
     is_refund = bool(_REFUND_RE.search(text)) and not is_cc_bill
     is_debit = bool(_DEBIT_RE.search(text))
@@ -246,7 +267,12 @@ def parse_tier1_sms(
     payment_mode = _detect_payment_mode(text, sender)
 
     merchant = ""
-    if payment_mode == PaymentMode.FASTAG:
+    yesbank_match = _YESBANK_PREPAID_RE.search(text)
+    if yesbank_match:
+        merchant = yesbank_match.group(1).strip(" .,-")
+    elif "rwallet" in text.lower():
+        merchant = "Indian Railways RWallet"
+    elif payment_mode == PaymentMode.FASTAG:
         pm = _FASTAG_PLAZA_RE.search(text)
         merchant = pm.group(1).strip() if pm else "Toll Plaza"
     elif is_cc_bill:
@@ -254,6 +280,7 @@ def parse_tier1_sms(
     else:
         mm = _MERCHANT_AT_RE.search(text)
         merchant = mm.group(1).strip(" .,-") if mm else (sender or "Unknown Merchant")
+        merchant = re.sub(r"\s+(?:thru|via)$", "", merchant, flags=re.IGNORECASE).strip()
 
     tx_type = (
         TxType.TRANSFER_INTERNAL if is_cc_bill else (TxType.REFUND if is_refund else TxType.EXPENSE)
@@ -271,7 +298,15 @@ def parse_tier1_sms(
     elif ranked and ranked[0].score >= 35.0:
         matched_account_id = ranked[0].account_id
 
-    category = "Utilities & Bills" if is_cc_bill else _detect_category(merchant, text, categories)
+    category = (
+        "Utilities & Bills"
+        if is_cc_bill
+        else (
+            "Transport / Cab / Toll / Metro"
+            if ("rwallet" in text.lower() or "best ypp" in text.lower())
+            else _detect_category(merchant, text, categories)
+        )
+    )
 
     return ExtractedExpenseItem(
         tx_datetime_ist=tx_dt,

@@ -26,6 +26,16 @@ object SmsPrivacyFilter {
         RegexOption.IGNORE_CASE,
     )
 
+    private val incomingCreditRegex = Regex(
+        "\\b(?:credited|received\\s+(?:rs\\.?|inr|₹)|deposited)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val refundRegex = Regex(
+        "\\b(?:refund(?:ed)?|reversed|reversal|credited\\s+back)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun isBusinessExpenseSms(sender: String, body: String): Boolean {
         val cleanSender = sender.trim().uppercase()
         val digitsOnly = cleanSender.replace(Regex("[^0-9+]"), "")
@@ -41,6 +51,11 @@ object SmsPrivacyFilter {
 
         // Hard drop OTPs, auth codes, and promotions.
         if (hardDropRegex.containsMatchIn(cleanBody)) return false
+
+        // Hard drop incoming credits/deposits unless it is explicitly a refund or reversal.
+        if (incomingCreditRegex.containsMatchIn(cleanBody) && !refundRegex.containsMatchIn(cleanBody)) {
+            return false
+        }
 
         // Must contain an INR amount AND a debit/spend/toll/refund signal.
         return amountRegex.containsMatchIn(cleanBody) && txnKeywordRegex.containsMatchIn(cleanBody)

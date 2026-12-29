@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
                 var pendingItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
                 var recentItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
                 var summary by remember { mutableStateOf<SummaryDto?>(null) }
+                var refreshError by remember { mutableStateOf<String?>(null) }
 
                 suspend fun refresh() {
                     val api = ApiClientFactory.create(context) ?: return
@@ -120,6 +121,9 @@ class MainActivity : ComponentActivity() {
                         pendingItems = p
                         recentItems = r
                         summary = s
+                        refreshError = null
+                    }.onFailure { err ->
+                        refreshError = err.message ?: "Network / rate limit"
                     }
                 }
 
@@ -207,12 +211,19 @@ class MainActivity : ComponentActivity() {
                                     pendingItems = pendingItems,
                                     queuedOfflineCount = queuedCount,
                                     syncStatus = syncStatus,
+                                    refreshError = refreshError,
                                     onSyncNow = ::triggerSyncNow,
                                     onOpenPastSms = { showPastSmsDialog = true },
                                     onPickAccount = { item ->
                                         startActivity(
                                             Intent(context, AccountPickerActivity::class.java).apply {
                                                 putExtra(ClarificationNotifier.EXTRA_TX_ID, item.txId)
+                                                putExtra(ClarificationNotifier.EXTRA_MERCHANT, item.merchantCanonical)
+                                                putExtra(ClarificationNotifier.EXTRA_AMOUNT, item.amountNet)
+                                                putExtra(ClarificationNotifier.EXTRA_DATETIME, item.txDatetimeIst)
+                                                putExtra(ClarificationNotifier.EXTRA_RAW_TEXT, item.notes)
+                                                putExtra(ClarificationNotifier.EXTRA_CATEGORY, item.category)
+                                                putExtra(ClarificationNotifier.EXTRA_PAYMENT_MODE, item.paymentMode.orEmpty())
                                             }
                                         )
                                     },

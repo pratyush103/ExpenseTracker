@@ -8,7 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.auth import get_current_member
 from app.config import Settings, get_settings
-from app.models.schemas import IngestRequest, IngestResponse, SourceChannel
+from app.models.schemas import (
+    BatchIngestRequest,
+    BatchIngestResponse,
+    IngestRequest,
+    IngestResponse,
+    SourceChannel,
+)
 from app.services.ingest_service import IngestService
 
 router = APIRouter(prefix="/api", tags=["ingest"])
@@ -88,3 +94,17 @@ async def ingest_expense(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
         ) from exc
+
+
+@router.post("/ingest/batch", response_model=BatchIngestResponse)
+def ingest_batch(
+    payload: BatchIngestRequest,
+    http_request: Request,
+    member_id: str = Depends(get_current_member),
+) -> BatchIngestResponse:
+    service = IngestService(
+        repo=http_request.app.state.repo,
+        drive=http_request.app.state.drive,
+        gemini=http_request.app.state.gemini,
+    )
+    return service.ingest_batch(payload.items, logged_by=member_id)

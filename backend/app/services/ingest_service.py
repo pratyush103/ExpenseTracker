@@ -1,4 +1,4 @@
-"""Synchronous hot-path ingestion orchestrator shared by FastAPI /api/ingest and Cloud Run Jobs."""
+"""Ingestion orchestrator supporting single and batched hot paths for FastAPI & Cloud Run Jobs."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import uuid
 from app.logging_utils import format_ist, get_logger, indian_fy, log_event, month_key
 from app.models.schemas import (
     AuditLogEntry,
+    BatchIngestResponse,
     ExtractedExpenseItem,
     IngestRequest,
     IngestResponse,
@@ -17,6 +18,7 @@ from app.models.schemas import (
     SourceChannel,
     StagedTransaction,
     StoredExtractedItem,
+    TxPreview,
     TxStatus,
     TxType,
 )
@@ -24,7 +26,12 @@ from app.repositories import BaseExpenseRepository
 from app.repositories.drive_repo import BaseDriveRepository
 from app.services.gemini_extractor import GeminiExtractorProtocol
 from app.services.reconciliation import compute_payload_sha256
-from app.services.tier1_parser import bind_cash_account, parse_tier1_sms, rank_accounts
+from app.services.tier1_parser import (
+    bind_cash_account,
+    is_incoming_credit_only,
+    parse_tier1_sms,
+    rank_accounts,
+)
 
 logger = get_logger("app.ingest")
 
@@ -40,6 +47,11 @@ def _parse_dt_for_fy(ts: str):
     return None
 
 
+def _snippet(text: str, limit: int = 200) -> str:
+    clean = " ".join(text.strip().split())
+    return clean if len(clean) <= limit else f"{clean[:limit - 1]}…"
+
+
 class IngestService:
     def __init__(
         self,
@@ -51,7 +63,24 @@ class IngestService:
         self.drive = drive
         self.gemini = gemini
 
-    def ingest(self, request: IngestRequest, logged_by: str) -> IngestResponse:
+    def _prepare_single(
+        self,
+        request: IngestRequest,
+        logged_by: str,
+        accounts,
+        categories,
+        batch_seen_hashes: set[str] | None = None,
+    ) -> tuple[
+        RawEventRecord,
+        list[StoredExtractedItem],
+        list[StagedTransaction],
+        AuditLogEntry,
+        list[TxPreview],
+        bool,
+        str,
+        str,
+    ]:
+        """Parse and build all records in memory without issuing per-item Sheets writes."""
         now_str = request.timestamp_ist or format_ist()
         file_bytes = base64.b64decode(request.file_base64) if request.file_base64 else None
         payload_hash = compute_payload_sha256(
@@ -62,10 +91,12 @@ class IngestService:
             timestamp_ist=now_str,
         )
 
-        # Tier-1 exact duplicate short-circuit.
+        # Tier-1 exact duplicate short-circuit (against repo cache + current batch).
         existing = self.repo.find_raw_event_by_hash(payload_hash)
-        if existing is not None:
+        is_batch_dup = batch_seen_hashes is not None and payload_hash in batch_seen_hashes
+        if existing is not None or is_batch_dup:
             raw_event_id = f"raw-{uuid.uuid4().hex[:10]}"
+            dup_ref = existing.raw_event_id if existing else "current-batch"
             dup_event = RawEventRecord(
                 raw_event_id=raw_event_id,
                 received_at_ist=now_str,
@@ -76,33 +107,51 @@ class IngestService:
                 raw_text=request.raw_text,
                 parse_tier="TIER1_EXACT_DUP",
                 status=RawEventStatus.SKIPPED_EXACT_DUP,
-                error_message=f"Duplicate of {existing.raw_event_id}",
+                error_message=f"Duplicate of {dup_ref}",
             )
-            self.repo.append_raw_event(dup_event)
-            self.repo.append_audit_log(
-                AuditLogEntry(
-                    log_id=f"aud-{uuid.uuid4().hex[:10]}",
-                    timestamp_ist=now_str,
-                    component="expense-api",
-                    action="INGEST_SKIPPED_DUP",
-                    raw_event_id=raw_event_id,
-                    dedup_outcome="SKIPPED_EXACT_DUP",
-                    details=f"Matches {existing.raw_event_id}",
-                )
-            )
-            log_event(
-                logger,
-                "ingest_exact_dup",
+            audit = AuditLogEntry(
+                log_id=f"aud-{uuid.uuid4().hex[:10]}",
+                timestamp_ist=now_str,
+                component="expense-api",
+                action="INGEST_SKIPPED_DUP",
                 raw_event_id=raw_event_id,
                 dedup_outcome="SKIPPED_EXACT_DUP",
+                details=f"Matches {dup_ref}",
             )
-            return IngestResponse(
+            return dup_event, [], [], audit, [], False, "", "SKIPPED_EXACT_DUP"
+
+        if batch_seen_hashes is not None:
+            batch_seen_hashes.add(payload_hash)
+
+        # Skip incoming credit-only SMS cleanly without invoking Gemini or creating pending noise.
+        if (
+            request.source_channel in {SourceChannel.SMS, SourceChannel.NOTIFICATION}
+            and not file_bytes
+            and is_incoming_credit_only(request.raw_text)
+        ):
+            raw_event_id = f"raw-{uuid.uuid4().hex[:10]}"
+            skip_event = RawEventRecord(
                 raw_event_id=raw_event_id,
-                tx_ids=[],
-                status=RawEventStatus.SKIPPED_EXACT_DUP.value,
-                clarification_needed=False,
-                dedup_outcome="SKIPPED_EXACT_DUP",
+                received_at_ist=now_str,
+                source_channel=request.source_channel,
+                logged_by=logged_by,
+                payload_sha256=payload_hash,
+                sender_or_origin=request.sender_or_origin,
+                raw_text=request.raw_text,
+                parse_tier="FILTER_CREDIT",
+                status=RawEventStatus.SKIPPED_EXACT_DUP,
+                error_message="Skipped incoming credit SMS",
             )
+            audit = AuditLogEntry(
+                log_id=f"aud-{uuid.uuid4().hex[:10]}",
+                timestamp_ist=now_str,
+                component="expense-api",
+                action="INGEST_SKIPPED_CREDIT",
+                raw_event_id=raw_event_id,
+                dedup_outcome="SKIPPED_CREDIT",
+                details="Incoming credit (non-refund)",
+            )
+            return skip_event, [], [], audit, [], False, "", "SKIPPED_CREDIT"
 
         # Archive media to Drive when present.
         drive_file_id = ""
@@ -117,28 +166,13 @@ class IngestService:
             )
 
         raw_event_id = f"raw-{uuid.uuid4().hex[:10]}"
-        raw_event = RawEventRecord(
-            raw_event_id=raw_event_id,
-            received_at_ist=now_str,
-            source_channel=request.source_channel,
-            logged_by=logged_by,
-            payload_sha256=payload_hash,
-            sender_or_origin=request.sender_or_origin,
-            raw_text=request.raw_text,
-            drive_file_id=drive_file_id,
-            drive_file_url=drive_file_url,
-            status=RawEventStatus.RECEIVED,
-        )
-        self.repo.append_raw_event(raw_event)
-
-        accounts = self.repo.get_accounts()
-        categories = self.repo.get_categories()
-
         extracted_items: list[ExtractedExpenseItem] = []
         tokens_in = 0
         tokens_out = 0
         est_cost = 0.0
         parse_tier = "TIER1"
+        raw_status = RawEventStatus.PARSED
+        error_msg = ""
 
         try:
             if request.source_channel == SourceChannel.QUICK_CASH and request.amount_hint:
@@ -196,6 +230,10 @@ class IngestService:
                         outcome.tokens_out,
                         outcome.est_cost_usd,
                     )
+                else:
+                    parse_tier = "TIER1_UNMATCHED"
+                    raw_status = RawEventStatus.FAILED
+                    error_msg = "No Tier-1 match and Gemini API key unavailable"
             else:
                 if self.gemini is None:
                     raise RuntimeError("Gemini extractor unavailable for multimodal payload.")
@@ -215,28 +253,52 @@ class IngestService:
                     outcome.est_cost_usd,
                 )
         except Exception as exc:
-            raw_event.status = RawEventStatus.FAILED
-            raw_event.parse_tier = parse_tier
-            raw_event.error_message = str(exc)[:300]
-            self.repo.update_raw_event(raw_event)
-            self.repo.append_audit_log(
-                AuditLogEntry(
-                    log_id=f"aud-{uuid.uuid4().hex[:10]}",
-                    timestamp_ist=now_str,
-                    component="expense-api",
-                    action="INGEST_FAILED",
-                    raw_event_id=raw_event_id,
-                    status="ERROR",
-                    details=str(exc)[:300],
-                )
+            failed_event = RawEventRecord(
+                raw_event_id=raw_event_id,
+                received_at_ist=now_str,
+                source_channel=request.source_channel,
+                logged_by=logged_by,
+                payload_sha256=payload_hash,
+                sender_or_origin=request.sender_or_origin,
+                raw_text=request.raw_text,
+                drive_file_id=drive_file_id,
+                drive_file_url=drive_file_url,
+                parse_tier=parse_tier,
+                status=RawEventStatus.FAILED,
+                error_message=str(exc)[:300],
             )
-            raise
+            audit = AuditLogEntry(
+                log_id=f"aud-{uuid.uuid4().hex[:10]}",
+                timestamp_ist=now_str,
+                component="expense-api",
+                action="INGEST_FAILED",
+                raw_event_id=raw_event_id,
+                status="ERROR",
+                details=str(exc)[:300],
+            )
+            return failed_event, [], [], audit, [], False, str(exc)[:300], "FAILED"
 
-        # Persist 02_Extracted_Items and 03_Staging_Reconciled.
+        raw_event = RawEventRecord(
+            raw_event_id=raw_event_id,
+            received_at_ist=now_str,
+            source_channel=request.source_channel,
+            logged_by=logged_by,
+            payload_sha256=payload_hash,
+            sender_or_origin=request.sender_or_origin,
+            raw_text=request.raw_text,
+            drive_file_id=drive_file_id,
+            drive_file_url=drive_file_url,
+            parse_tier=parse_tier,
+            status=raw_status,
+            error_message=error_msg,
+        )
+
         stored_items: list[StoredExtractedItem] = []
-        tx_ids: list[str] = []
+        staged_txs: list[StagedTransaction] = []
+        previews: list[TxPreview] = []
         clarification_needed = False
         clarification_reason = ""
+        text_preview = _snippet(request.raw_text or request.note_override or "")
 
         for item in extracted_items:
             if request.account_hint and not item.account_id:
@@ -257,8 +319,9 @@ class IngestService:
 
             tx_id = f"tx-{uuid.uuid4().hex[:10]}"
             tx_dt_obj = _parse_dt_for_fy(item.tx_datetime_ist)
-            fy_label = indian_fy(tx_dt_obj) if tx_dt_obj else indian_fy(_parse_dt_for_fy(now_str))
-            m_key = month_key(tx_dt_obj) if tx_dt_obj else month_key(_parse_dt_for_fy(now_str))
+            fallback_dt = _parse_dt_for_fy(now_str)
+            fy_label = indian_fy(tx_dt_obj) if tx_dt_obj else indian_fy(fallback_dt)
+            m_key = month_key(tx_dt_obj) if tx_dt_obj else month_key(fallback_dt)
 
             missing_tender = item.payment_mode is None or item.account_id is None
             if missing_tender:
@@ -270,7 +333,10 @@ class IngestService:
                 status = TxStatus.CONFIRMED
                 reason = ""
 
-            include_in_spend = item.tx_type != TxType.TRANSFER_INTERNAL
+            notes_with_preview = item.notes
+            if text_preview and request.source_channel == SourceChannel.SMS and text_preview not in notes_with_preview:
+                notes_with_preview = f"{notes_with_preview} | {text_preview}".strip(" |")
+
             staged = StagedTransaction(
                 tx_id=tx_id,
                 tx_datetime_ist=item.tx_datetime_ist,
@@ -292,48 +358,82 @@ class IngestService:
                 ticket_or_ref_nos=item.ticket_or_ref_nos,
                 drive_file_url=drive_file_url,
                 is_reimbursable=item.is_reimbursable,
-                include_in_spend=include_in_spend,
+                include_in_spend=item.tx_type != TxType.TRANSFER_INTERNAL,
                 status=status,
                 clarification_reason=reason,
                 merged_raw_event_ids=[raw_event_id],
-                notes=item.notes,
+                notes=notes_with_preview,
                 updated_at_ist=format_ist(),
             )
-            self.repo.append_staged_transaction(staged)
-            tx_ids.append(tx_id)
-
-        if stored_items:
-            self.repo.append_extracted_items(stored_items)
-
-        raw_event.parse_tier = parse_tier
-        raw_event.status = RawEventStatus.PARSED
-        self.repo.update_raw_event(raw_event)
-
-        self.repo.append_audit_log(
-            AuditLogEntry(
-                log_id=f"aud-{uuid.uuid4().hex[:10]}",
-                timestamp_ist=now_str,
-                component="expense-api",
-                action="INGEST_PARSED",
-                raw_event_id=raw_event_id,
-                tx_id=",".join(tx_ids),
-                gemini_tokens_in=tokens_in,
-                gemini_tokens_out=tokens_out,
-                est_cost_usd=est_cost,
-                dedup_outcome="NONE",
-                status="OK",
-                details=f"tier={parse_tier} items={len(tx_ids)}",
+            staged_txs.append(staged)
+            previews.append(
+                TxPreview(
+                    tx_id=tx_id,
+                    merchant_canonical=staged.merchant_canonical,
+                    amount_net=staged.amount_net,
+                    tx_datetime_ist=staged.tx_datetime_ist,
+                    category=staged.category,
+                    payment_mode=staged.payment_mode.value if staged.payment_mode else None,
+                    raw_text_snippet=text_preview,
+                )
             )
-        )
-        log_event(
-            logger,
-            "ingest_parsed",
+
+        audit = AuditLogEntry(
+            log_id=f"aud-{uuid.uuid4().hex[:10]}",
+            timestamp_ist=now_str,
+            component="expense-api",
+            action="INGEST_PARSED" if raw_status == RawEventStatus.PARSED else "INGEST_UNMATCHED",
             raw_event_id=raw_event_id,
-            tx_id=",".join(tx_ids),
+            tx_id=",".join(t.tx_id for t in staged_txs),
             gemini_tokens_in=tokens_in,
             gemini_tokens_out=tokens_out,
             est_cost_usd=est_cost,
             dedup_outcome="NONE",
+            status="OK" if raw_status == RawEventStatus.PARSED else "WARN",
+            details=f"tier={parse_tier} items={len(staged_txs)}",
+        )
+        return (
+            raw_event,
+            stored_items,
+            staged_txs,
+            audit,
+            previews,
+            clarification_needed,
+            clarification_reason,
+            "NONE",
+        )
+
+    def ingest(self, request: IngestRequest, logged_by: str) -> IngestResponse:
+        accounts = self.repo.get_accounts()
+        categories = self.repo.get_categories()
+        (
+            raw_event,
+            stored_items,
+            staged_txs,
+            audit,
+            previews,
+            clarification_needed,
+            clarification_reason,
+            dedup_outcome,
+        ) = self._prepare_single(request, logged_by, accounts, categories)
+
+        # Single append per tab — zero redundant update_raw_event write!
+        self.repo.append_raw_event(raw_event)
+        if stored_items:
+            self.repo.append_extracted_items(stored_items)
+        if staged_txs:
+            self.repo.append_staged_transactions_batch(staged_txs)
+        self.repo.append_audit_log(audit)
+
+        if dedup_outcome == "FAILED":
+            raise RuntimeError(clarification_reason or "Ingestion failed")
+
+        log_event(
+            logger,
+            "ingest_completed",
+            raw_event_id=raw_event.raw_event_id,
+            tx_id=",".join(t.tx_id for t in staged_txs),
+            dedup_outcome=dedup_outcome,
         )
 
         ranked = rank_accounts(
@@ -341,20 +441,99 @@ class IngestService:
             owner=logged_by,
             sender=request.sender_or_origin,
             text=request.raw_text,
-            payment_mode=extracted_items[0].payment_mode if extracted_items else None,
+            payment_mode=staged_txs[0].payment_mode if staged_txs else None,
         )[:4]
 
-        final_status = (
-            TxStatus.PENDING_CLARIFICATION.value
-            if clarification_needed
-            else TxStatus.CONFIRMED.value
+        status_str = (
+            raw_event.status.value
+            if dedup_outcome in {"SKIPPED_EXACT_DUP", "SKIPPED_CREDIT"}
+            else (
+                TxStatus.PENDING_CLARIFICATION.value
+                if clarification_needed
+                else TxStatus.CONFIRMED.value
+            )
         )
         return IngestResponse(
-            raw_event_id=raw_event_id,
-            tx_ids=tx_ids,
-            status=final_status,
+            raw_event_id=raw_event.raw_event_id,
+            tx_ids=[t.tx_id for t in staged_txs],
+            status=status_str,
             clarification_needed=clarification_needed,
             clarification_reason=clarification_reason,
             ranked_accounts=ranked,
-            dedup_outcome="NONE",
+            dedup_outcome=dedup_outcome,
+            previews=previews,
+        )
+
+    def ingest_batch(self, items: list[IngestRequest], logged_by: str) -> BatchIngestResponse:
+        """Process up to 50 items using ONE Sheets append call per tab to stay under 60 writes/min."""
+        accounts = self.repo.get_accounts()
+        categories = self.repo.get_categories()
+        seen_hashes: set[str] = set()
+
+        all_raw: list[RawEventRecord] = []
+        all_items: list[StoredExtractedItem] = []
+        all_staged: list[StagedTransaction] = []
+        all_audits: list[AuditLogEntry] = []
+        all_previews: list[TxPreview] = []
+
+        processed = 0
+        skipped_dups = 0
+        skipped_credits = 0
+        failed = 0
+        needs_review = 0
+
+        for req in items:
+            (
+                raw_event,
+                stored_items,
+                staged_txs,
+                audit,
+                previews,
+                clarification_needed,
+                _reason,
+                dedup_outcome,
+            ) = self._prepare_single(req, logged_by, accounts, categories, seen_hashes)
+            all_raw.append(raw_event)
+            all_items.extend(stored_items)
+            all_staged.extend(staged_txs)
+            all_audits.append(audit)
+            all_previews.extend(previews)
+
+            if dedup_outcome == "SKIPPED_EXACT_DUP":
+                skipped_dups += 1
+            elif dedup_outcome == "SKIPPED_CREDIT":
+                skipped_credits += 1
+            elif dedup_outcome == "FAILED":
+                failed += 1
+            else:
+                processed += 1
+                if clarification_needed:
+                    needs_review += 1
+
+        self.repo.append_raw_events_batch(all_raw)
+        if all_items:
+            self.repo.append_extracted_items(all_items)
+        if all_staged:
+            self.repo.append_staged_transactions_batch(all_staged)
+        if all_audits:
+            self.repo.append_audit_logs_batch(all_audits)
+
+        log_event(
+            logger,
+            "ingest_batch_completed",
+            batch_size=len(items),
+            processed=processed,
+            skipped_dups=skipped_dups,
+            skipped_credits=skipped_credits,
+            failed=failed,
+            clarification_needed_count=needs_review,
+        )
+        return BatchIngestResponse(
+            processed=processed,
+            skipped_dups=skipped_dups,
+            skipped_credits=skipped_credits,
+            failed=failed,
+            clarification_needed_count=needs_review,
+            tx_ids=[t.tx_id for t in all_staged],
+            previews=all_previews,
         )

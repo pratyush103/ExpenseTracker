@@ -33,6 +33,7 @@ class SmsPrivacyFilterTest {
             "AD-INDIGO" to "Special offer: book flights starting Rs.1999!",
             "AX-BAJAJF" to "Your loan approved for Rs.2,00,000. Apply now!",
             "9900112233" to "Did you get the invoice for Rs.1987.00?",
+            "VA-PNBSMS-S" to "A/c X0017 credited for INR 700.00 on 18-05-26 20:58:26 by UTKARSH thru UPI.AvlBal INR 907.58.-PNB",
         )
 
         assertTrue("Corpus must contain at least 20 messages", blocked.size >= 20)

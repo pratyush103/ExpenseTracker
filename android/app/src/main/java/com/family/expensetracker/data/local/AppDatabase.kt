@@ -29,6 +29,7 @@ data class PendingCaptureEntity(
     val noteOverride: String? = null,
     val uploaded: Boolean = false,
     val retryCount: Int = 0,
+    val isBackfill: Boolean = false,
 )
 
 @Entity(tableName = "cached_accounts")
@@ -69,6 +70,9 @@ interface CaptureDao {
     @Query("UPDATE pending_captures SET uploaded = 1 WHERE id = :id")
     suspend fun markUploaded(id: Long)
 
+    @Query("UPDATE pending_captures SET uploaded = 1 WHERE id IN (:ids)")
+    suspend fun markUploadedBatch(ids: List<Long>)
+
     @Query("UPDATE pending_captures SET retryCount = retryCount + 1 WHERE id = :id")
     suspend fun incrementRetry(id: Long)
 
@@ -99,7 +103,7 @@ interface MetadataDao {
 
 @Database(
     entities = [PendingCaptureEntity::class, CachedAccountEntity::class, CachedCategoryEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {

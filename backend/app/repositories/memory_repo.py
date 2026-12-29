@@ -212,6 +212,11 @@ class InMemoryExpenseRepository(BaseExpenseRepository):
         with self._lock:
             self.raw_events[event.raw_event_id] = event.model_copy(deep=True)
 
+    def append_raw_events_batch(self, events: list[RawEventRecord]) -> None:
+        with self._lock:
+            for event in events:
+                self.raw_events[event.raw_event_id] = event.model_copy(deep=True)
+
     def update_raw_event(self, event: RawEventRecord) -> None:
         with self._lock:
             self.raw_events[event.raw_event_id] = event.model_copy(deep=True)
@@ -246,6 +251,11 @@ class InMemoryExpenseRepository(BaseExpenseRepository):
         with self._lock:
             self.staged[tx.tx_id] = tx.model_copy(deep=True)
 
+    def append_staged_transactions_batch(self, txs: list[StagedTransaction]) -> None:
+        with self._lock:
+            for tx in txs:
+                self.staged[tx.tx_id] = tx.model_copy(deep=True)
+
     def update_staged_transaction(
         self,
         tx: StagedTransaction,
@@ -268,6 +278,10 @@ class InMemoryExpenseRepository(BaseExpenseRepository):
     def append_audit_log(self, entry: AuditLogEntry) -> None:
         with self._lock:
             self.audit_logs.append(entry.model_copy(deep=True))
+
+    def append_audit_logs_batch(self, entries: list[AuditLogEntry]) -> None:
+        with self._lock:
+            self.audit_logs.extend(e.model_copy(deep=True) for e in entries)
 
     def acquire_job_lock(self, lock_name: str, holder: str, ttl_seconds: int = 300) -> bool:
         with self._lock:

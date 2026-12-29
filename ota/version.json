@@ -1,7 +1,7 @@
 {
-  "version_code": 3,
-  "version_name": "1.1.1",
-  "download_url": "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.1-test.1/app-release.apk",
-  "sha256": "48216005a1ef4787fc7e7c667bdd058603a082e290600e9473524dc8266d573e",
-  "release_notes": "WorkManager Sync Now button, Fetch Past SMS with DatePicker horizon, and one-tap GitHub/Cloud Run OTA installer."
+  "version_code": 4,
+  "version_name": "1.1.2",
+  "download_url": "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.2-test.1/app-release.apk",
+  "sha256": "994e7a5616736f1c8c9be85d087b362602c09fd2ecce07553fa8b7795128ee4d",
+  "release_notes": "Single summary notification for backfill, full merchant/amount/SMS context in Account Picker, batch ingest fixing Sheets 429 quota, and incoming credit filtering."
 }

@@ -47,6 +47,17 @@ data class RankedAccountDto(
 )
 
 @Serializable
+data class TxPreviewDto(
+    @SerialName("tx_id") val txId: String,
+    @SerialName("merchant_canonical") val merchantCanonical: String,
+    @SerialName("amount_net") val amountNet: Double,
+    @SerialName("tx_datetime_ist") val txDatetimeIst: String,
+    val category: String = "",
+    @SerialName("payment_mode") val paymentMode: String? = null,
+    @SerialName("raw_text_snippet") val rawTextSnippet: String = "",
+)
+
+@Serializable
 data class IngestResponseDto(
     @SerialName("raw_event_id") val rawEventId: String,
     @SerialName("tx_ids") val txIds: List<String>,
@@ -55,6 +66,23 @@ data class IngestResponseDto(
     @SerialName("clarification_reason") val clarificationReason: String = "",
     @SerialName("ranked_accounts") val rankedAccounts: List<RankedAccountDto> = emptyList(),
     @SerialName("dedup_outcome") val dedupOutcome: String = "NONE",
+    val previews: List<TxPreviewDto> = emptyList(),
+)
+
+@Serializable
+data class BatchIngestRequestDto(
+    val items: List<IngestRequestDto>,
+)
+
+@Serializable
+data class BatchIngestResponseDto(
+    val processed: Int,
+    @SerialName("skipped_dups") val skippedDups: Int,
+    @SerialName("skipped_credits") val skippedCredits: Int = 0,
+    val failed: Int = 0,
+    @SerialName("clarification_needed_count") val clarificationNeededCount: Int,
+    @SerialName("tx_ids") val txIds: List<String> = emptyList(),
+    val previews: List<TxPreviewDto> = emptyList(),
 )
 
 @Serializable
