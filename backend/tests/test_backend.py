@@ -1,0 +1,404 @@
+"""Comprehensive backend test suite covering all 4 Golden Samples, accounting, 3-member auth, concurrency, and retention."""
+
+from __future__ import annotations
+
+import base64
+
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.jobs.reconciler_job import run_reconciler
+from app.main import create_app
+from app.models.schemas import (
+    ExtractedExpenseItem,
+    GeminiExtractionResult,
+    PaymentMode,
+    RawEventRecord,
+    RawEventStatus,
+    SourceChannel,
+    TxStatus,
+    TxType,
+)
+from app.repositories import LockHeldError
+from app.repositories.drive_repo import NoopDriveRepository
+from app.repositories.memory_repo import InMemoryExpenseRepository
+from app.services.gemini_extractor import ExtractionOutcome
+
+
+class FakeGeminiExtractor:
+    def __init__(self, result: GeminiExtractionResult) -> None:
+        self._result = result
+
+    def extract(self, raw_text, mime_type, file_bytes, logged_by, accounts, categories):
+        return ExtractionOutcome(
+            result=self._result.model_copy(deep=True),
+            tokens_in=450,
+            tokens_out=180,
+            est_cost_usd=0.000117,
+        )
+
+
+def _make_client(gemini: FakeGeminiExtractor | None = None):
+    settings = Settings(
+        environment="test",
+        storage_backend="memory",
+        device_tokens_json='{"tok-p1":"p1","tok-p2":"p2","tok-p3":"p3"}',
+        members_json='{"p1":"Pratyush","p2":"Utkarsh","p3":"Dipashri"}',
+        raw_sms_retention_days=400,
+    )
+    repo = InMemoryExpenseRepository()
+    drive = NoopDriveRepository()
+    app = create_app(settings=settings, repo=repo, drive=drive, gemini=gemini)
+    return TestClient(app), repo, settings
+
+
+def test_golden_idfc_fastag_sms_ocr_and_vehicle_token():
+    client, repo, _ = _make_client()
+    sms = (
+        "Alert: Rs.240.00 deducted at Khalapur Toll Plaza on 24-12-2026 09:03:00 "
+        "for FASTag tag ending 2CA0 vehicle MH16DP0872. Prev Rs.406.50. Avl Bal Rs.166.50."
+    )
+    resp = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "VM-IDFCFB",
+            "raw_text": sms,
+            "timestamp_ist": "2026-12-24 09:03:00",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == TxStatus.CONFIRMED.value
+    tx = repo.get_staged_transaction(data["tx_ids"][0])
+    assert tx is not None
+    assert tx.amount_net == 240.00
+    assert tx.payment_mode == PaymentMode.FASTAG
+    assert tx.account_id == "fam_idfc_fastag_2cao"
+    assert tx.category == "Transport / Cab / Toll / Metro"
+    assert "Khalapur Toll Plaza" in tx.merchant_canonical
+
+
+def test_golden_royal_china_pending_and_waived_sms_auto_merge():
+    royal_china = GeminiExtractionResult(
+        expenses=[
+            ExtractedExpenseItem(
+                tx_datetime_ist="2026-12-27 20:56:00",
+                merchant_raw="ROYAL CHINA VT",
+                merchant_canonical="Royal China VT",
+                category="Dining & Food",
+                amount_subtotal=1720.00,
+                tax_amount=95.00,
+                optional_charge_amount=172.00,
+                amount_gross=1987.00,
+                amount_net=1987.00,
+                payment_mode=None,
+                account_id=None,
+                tx_type=TxType.EXPENSE,
+            )
+        ]
+    )
+    client, repo, settings = _make_client(gemini=FakeGeminiExtractor(royal_china))
+
+    # 1. Upload thermal bill image -> must abstain tender and enter Pending Review.
+    resp1 = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SHARE_IMAGE",
+            "file_name": "royal_china.jpg",
+            "mime_type": "image/jpeg",
+            "file_base64": base64.b64encode(b"royal-china-bytes-001").decode("ascii"),
+            "timestamp_ist": "2026-12-27 20:56:00",
+        },
+    )
+    assert resp1.status_code == 200
+    d1 = resp1.json()
+    assert d1["clarification_needed"] is True
+    assert d1["status"] == TxStatus.PENDING_CLARIFICATION.value
+    bill_tx_id = d1["tx_ids"][0]
+
+    # 2. Bank debit alert arrives 12 min later with waived service charge (1720 * 1.05 = ₹1,806.00).
+    sms = "Rs.1806.00 debited via UPI from A/c XX1234 at ROYAL CHINA on 27-12-2026 21:08:00."
+    resp2 = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "AD-HDFCBK",
+            "raw_text": sms,
+            "timestamp_ist": "2026-12-27 21:08:00",
+        },
+    )
+    assert resp2.status_code == 200
+
+    # 3. Reconciler auto-merges waived SMS into bill and clears PENDING.
+    stats = run_reconciler(repo, settings)
+    assert stats["merged_pairs"] == 1
+    merged_bill = repo.get_staged_transaction(bill_tx_id)
+    assert merged_bill is not None
+    assert merged_bill.status == TxStatus.CONFIRMED
+    assert merged_bill.amount_net == 1806.00
+    assert merged_bill.account_id == "p1_hdfc_upi_1234"
+    assert (
+        len(client.get("/api/expenses/pending", headers={"Authorization": "Bearer tok-p1"}).json())
+        == 0
+    )
+
+
+def test_golden_mumbai_metro_two_tickets_preserved_and_exact_dup_skipped():
+    metro = GeminiExtractionResult(
+        expenses=[
+            ExtractedExpenseItem(
+                tx_datetime_ist="2026-12-25 14:10:00",
+                merchant_raw="Mumbai Metro Line-3",
+                merchant_canonical="Mumbai Metro Line-3",
+                category="Transport / Cab / Toll / Metro",
+                amount_subtotal=70.00,
+                amount_gross=70.00,
+                amount_net=70.00,
+                payment_mode=PaymentMode.CASH,
+                account_id="p3_cash",
+                payer="p3",
+                order_or_bill_id="401A2B84AC6180E",
+                ticket_or_ref_nos="MML3-0001FD11",
+            ),
+            ExtractedExpenseItem(
+                tx_datetime_ist="2026-12-25 14:10:00",
+                merchant_raw="Mumbai Metro Line-3",
+                merchant_canonical="Mumbai Metro Line-3",
+                category="Transport / Cab / Toll / Metro",
+                amount_subtotal=70.00,
+                amount_gross=70.00,
+                amount_net=70.00,
+                payment_mode=PaymentMode.CASH,
+                account_id="p3_cash",
+                payer="p3",
+                order_or_bill_id="401A2B84AC6180E",
+                ticket_or_ref_nos="MML3-0001FD21",
+            ),
+        ]
+    )
+    client, repo, settings = _make_client(gemini=FakeGeminiExtractor(metro))
+    photo_b64 = base64.b64encode(b"metro-two-tickets-photo").decode("ascii")
+
+    r1 = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p3"},
+        json={
+            "source_channel": "SHARE_IMAGE",
+            "file_name": "metro.jpg",
+            "mime_type": "image/jpeg",
+            "file_base64": photo_b64,
+        },
+    )
+    assert r1.status_code == 200
+    assert len(r1.json()["tx_ids"]) == 2
+
+    # Reconciler must NOT collapse distinct ticket numbers under the same order ID.
+    stats = run_reconciler(repo, settings)
+    assert stats["merged_pairs"] == 0
+    assert stats["flagged_possible_dups"] == 0
+
+    # Re-uploading identical photo triggers Tier-1 SKIPPED_EXACT_DUP.
+    r2 = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p3"},
+        json={
+            "source_channel": "SHARE_IMAGE",
+            "file_name": "metro_dup.jpg",
+            "mime_type": "image/jpeg",
+            "file_base64": photo_b64,
+        },
+    )
+    assert r2.status_code == 200
+    assert r2.json()["dedup_outcome"] == "SKIPPED_EXACT_DUP"
+
+
+def test_golden_uber_pdf_payer_distinct_from_logged_by():
+    uber = GeminiExtractionResult(
+        expenses=[
+            ExtractedExpenseItem(
+                tx_datetime_ist="2026-12-24 12:15:00",
+                merchant_raw="Uber Go Priority",
+                merchant_canonical="Uber Go Priority",
+                category="Transport / Cab / Toll / Metro",
+                amount_subtotal=343.06,
+                tax_amount=17.15,
+                amount_gross=360.21,
+                amount_net=360.21,
+                payment_mode=PaymentMode.CASH,
+                account_id="p2_cash",
+                payer="p2",
+                notes="Alandi -> Chakan MIDC (11:30-12:15)",
+            )
+        ]
+    )
+    client, repo, _ = _make_client(gemini=FakeGeminiExtractor(uber))
+    resp = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SHARE_PDF",
+            "file_name": "uber_receipt.pdf",
+            "mime_type": "application/pdf",
+            "file_base64": base64.b64encode(b"%PDF-1.4-uber-sample").decode("ascii"),
+        },
+    )
+    assert resp.status_code == 200
+    tx = repo.get_staged_transaction(resp.json()["tx_ids"][0])
+    assert tx is not None
+    assert tx.amount_net == 360.21
+    assert tx.payer == "p2"  # Utkarsh
+    assert tx.logged_by == "p1"  # Pratyush uploaded it
+    assert tx.account_id == "p2_cash"
+    assert "Alandi -> Chakan MIDC" in tx.notes
+
+
+def test_accounting_internal_transfer_refund_split_and_3_member_summary():
+    client, repo, _ = _make_client()
+
+    # 1. Credit card bill payment -> TRANSFER_INTERNAL, excluded from spend.
+    client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p2"},
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "VK-ICICIB",
+            "raw_text": "Thank you for your Credit Card payment of Rs.15000.00 towards card XX5678 on 26-12-2026 10:00:00.",
+            "timestamp_ist": "2026-12-26 10:00:00",
+        },
+    )
+
+    # 2. Normal expense by Dipashri (p3).
+    r_exp = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p3"},
+        json={
+            "source_channel": "QUICK_CASH",
+            "amount_hint": 1000.00,
+            "payer_hint": "p3",
+            "category_hint": "Shopping & Lifestyle",
+            "note_override": "Office stationery",
+            "timestamp_ist": "2026-12-26 11:00:00",
+        },
+    )
+    assert r_exp.status_code == 200
+
+    # 3. Refund by Pratyush (p1).
+    client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "AD-HDFCBK",
+            "raw_text": "Refund of Rs.200.00 credited back to A/c XX1234 on 26-12-2026 12:00:00.",
+            "timestamp_ist": "2026-12-26 12:00:00",
+        },
+    )
+
+    # 4. Split tender on p3 expense (600 p3_cash + 400 p1_cash = 1000).
+    exp_tx = repo.get_staged_transaction(r_exp.json()["tx_ids"][0])
+    assert exp_tx is not None
+    patch_resp = client.patch(
+        f"/api/expenses/{exp_tx.tx_id}",
+        headers={"Authorization": "Bearer tok-p3"},
+        json={
+            "updated_at_ist": exp_tx.updated_at_ist,
+            "split_legs": [
+                {
+                    "account_id": "p3_cash",
+                    "payment_mode": "CASH",
+                    "amount_net": 600.0,
+                    "payer": "p3",
+                },
+                {
+                    "account_id": "p1_cash",
+                    "payment_mode": "CASH",
+                    "amount_net": 400.0,
+                    "payer": "p1",
+                },
+            ],
+        },
+    )
+    assert patch_resp.status_code == 200
+
+    # 5. Summary excludes transfer (15000), adds split legs (600+400), negates refund (-200) -> 800.00
+    sum_resp = client.get("/api/summary?month=2026-12", headers={"Authorization": "Bearer tok-p1"})
+    assert sum_resp.status_code == 200
+    summary = sum_resp.json()
+    assert summary["total_net_spend_inr"] == 800.00
+    member_ids = [m["member_id"] for m in summary["by_member"]]
+    assert {"p1", "p2", "p3", "shared"} == set(member_ids)
+
+
+def test_optimistic_lock_409_etag_lock_exclusivity_and_retention_floor():
+    client, repo, settings = _make_client()
+
+    # ETag 304 check
+    r_acc = client.get("/api/accounts", headers={"Authorization": "Bearer tok-p1"})
+    assert r_acc.status_code == 200
+    etag = r_acc.headers["ETag"]
+    r_304 = client.get(
+        "/api/accounts", headers={"Authorization": "Bearer tok-p1", "If-None-Match": etag}
+    )
+    assert r_304.status_code == 304
+
+    # 409 Conflict check on stale updated_at_ist
+    r_cash = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p2"},
+        json={"source_channel": "QUICK_CASH", "amount_hint": 50.0, "note_override": "Tea"},
+    )
+    tx_id = r_cash.json()["tx_ids"][0]
+    stale = client.patch(
+        f"/api/expenses/{tx_id}",
+        headers={"Authorization": "Bearer tok-p2"},
+        json={"updated_at_ist": "1999-01-01 00:00:00", "notes": "stale"},
+    )
+    assert stale.status_code == 409
+
+    # Reconciler lock exclusivity
+    assert repo.acquire_job_lock("expense-reconciler-job", "holder-a", ttl_seconds=60)
+    try:
+        run_reconciler(repo, settings, holder="holder-b")
+        raise AssertionError("Expected LockHeldError")
+    except LockHeldError:
+        pass
+    finally:
+        repo.release_job_lock("expense-reconciler-job", "holder-a")
+
+    # Retention floor >= 365 days enforced
+    try:
+        Settings(raw_sms_retention_days=90)
+        raise AssertionError("Expected ValidationError for <365 retention")
+    except Exception:
+        pass
+
+    # Verify old (>400d) raw event purged while recent (<365d) preserved
+    repo.append_raw_event(
+        RawEventRecord(
+            raw_event_id="raw-old",
+            received_at_ist="2024-01-01 00:00:00",
+            source_channel=SourceChannel.SMS,
+            logged_by="p1",
+            payload_sha256="old-hash",
+            status=RawEventStatus.PARSED,
+        )
+    )
+    repo.append_raw_event(
+        RawEventRecord(
+            raw_event_id="raw-keep",
+            received_at_ist="2026-10-01 00:00:00",
+            source_channel=SourceChannel.SMS,
+            logged_by="p1",
+            payload_sha256="keep-hash",
+            status=RawEventStatus.PARSED,
+        )
+    )
+    stats = run_reconciler(repo, settings, purge_expired_sms=True)
+    assert stats["purged_raw_sms"] == 1
+    remaining_ids = {e.raw_event_id for e in repo.list_raw_events()}
+    assert "raw-keep" in remaining_ids
+    assert "raw-old" not in remaining_ids

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Expense Tracker</string>
+    <string name="notification_listener_label">Business Expense Alert Reader</string>
+    <string name="notification_channel_clarify">Expense Clarifications</string>
+    <string name="notification_channel_status">Sync Status</string>
+</resources>

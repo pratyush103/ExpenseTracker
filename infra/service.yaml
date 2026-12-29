@@ -1,0 +1,60 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: expense-api
+  labels:
+    app: family-expense-tracker
+  annotations:
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "2"
+        run.googleapis.com/cpu-throttling: "true"
+        run.googleapis.com/startup-cpu-boost: "true"
+    spec:
+      containerConcurrency: 20
+      timeoutSeconds: 60
+      serviceAccountName: expense-runner-sa@REPLACE_PROJECT_ID.iam.gserviceaccount.com
+      containers:
+        - name: expense-api
+          image: asia-south1-docker.pkg.dev/REPLACE_PROJECT_ID/expense-tracker/backend:REPLACE_TAG
+          ports:
+            - containerPort: 8080
+          resources:
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+          env:
+            - name: ENVIRONMENT
+              value: "production"
+            - name: STORAGE_BACKEND
+              value: "sheets"
+            - name: GEMINI_MODEL
+              value: "gemini-3.5-flash-lite"
+            - name: RAW_SMS_RETENTION_DAYS
+              value: "400"
+            - name: MEMBERS_JSON
+              value: '{"p1":"Pratyush","p2":"Utkarsh","p3":"Dipashri"}'
+            - name: SPREADSHEET_ID
+              valueFrom:
+                secretKeyRef:
+                  name: expense-spreadsheet-id
+                  key: latest
+            - name: DRIVE_FOLDER_ID
+              valueFrom:
+                secretKeyRef:
+                  name: expense-drive-folder-id
+                  key: latest
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: expense-gemini-api-key
+                  key: latest
+            - name: DEVICE_TOKENS_JSON
+              valueFrom:
+                secretKeyRef:
+                  name: expense-device-tokens
+                  key: latest

@@ -1,0 +1,180 @@
+{
+  "_comment": "Sanitized PUBLIC template. Copy to seed_private.json (gitignored) and replace placeholder last4/senders before running provision_workbook.py.",
+  "members": [
+    { "id": "p1", "display_name": "Pratyush" },
+    { "id": "p2", "display_name": "Utkarsh" },
+    { "id": "p3", "display_name": "Dipashri" }
+  ],
+  "accounts": [
+    {
+      "account_id": "p1_cash",
+      "display_name": "Pratyush Cash",
+      "owner": "p1",
+      "payment_mode": "CASH",
+      "bank_or_issuer": "CASH",
+      "last4": "",
+      "dlt_senders": "",
+      "match_tokens": "pratyush cash,p1_cash",
+      "is_active": true,
+      "priority_rank": 10
+    },
+    {
+      "account_id": "p2_cash",
+      "display_name": "Utkarsh Cash",
+      "owner": "p2",
+      "payment_mode": "CASH",
+      "bank_or_issuer": "CASH",
+      "last4": "",
+      "dlt_senders": "",
+      "match_tokens": "utkarsh cash,p2_cash",
+      "is_active": true,
+      "priority_rank": 11
+    },
+    {
+      "account_id": "p3_cash",
+      "display_name": "Dipashri Cash",
+      "owner": "p3",
+      "payment_mode": "CASH",
+      "bank_or_issuer": "CASH",
+      "last4": "",
+      "dlt_senders": "",
+      "match_tokens": "dipashri cash,p3_cash",
+      "is_active": true,
+      "priority_rank": 12
+    },
+    {
+      "account_id": "shared_cash",
+      "display_name": "Business Petty Cash",
+      "owner": "shared",
+      "payment_mode": "CASH",
+      "bank_or_issuer": "CASH",
+      "last4": "",
+      "dlt_senders": "",
+      "match_tokens": "petty cash,office cash,shared cash",
+      "is_active": true,
+      "priority_rank": 13
+    },
+    {
+      "account_id": "fam_idfc_fastag_2cao",
+      "display_name": "IDFC FIRST Business FASTag",
+      "owner": "shared",
+      "payment_mode": "FASTAG",
+      "bank_or_issuer": "IDFC FIRST",
+      "last4": "2CAO",
+      "dlt_senders": "IDFCFB,IDFCFT",
+      "match_tokens": "2cao,2ca0,mh16dp0872,fastag",
+      "is_active": true,
+      "priority_rank": 5
+    },
+    {
+      "account_id": "p1_hdfc_upi_0000",
+      "display_name": "Pratyush HDFC Business UPI (Replace XXXX)",
+      "owner": "p1",
+      "payment_mode": "UPI",
+      "bank_or_issuer": "HDFC",
+      "last4": "0000",
+      "dlt_senders": "HDFCBK,HDFCBN",
+      "match_tokens": "hdfc,upi",
+      "is_active": false,
+      "priority_rank": 20
+    },
+    {
+      "account_id": "p2_icici_cc_0000",
+      "display_name": "Utkarsh ICICI Business Card (Replace XXXX)",
+      "owner": "p2",
+      "payment_mode": "CREDIT_CARD",
+      "bank_or_issuer": "ICICI",
+      "last4": "0000",
+      "dlt_senders": "ICICIB,ICICIT",
+      "match_tokens": "icici,credit card",
+      "is_active": false,
+      "priority_rank": 21
+    },
+    {
+      "account_id": "p3_sbi_upi_0000",
+      "display_name": "Dipashri SBI Business UPI (Replace XXXX)",
+      "owner": "p3",
+      "payment_mode": "UPI",
+      "bank_or_issuer": "SBI",
+      "last4": "0000",
+      "dlt_senders": "SBIBNK,SBIUPI",
+      "match_tokens": "sbi,upi",
+      "is_active": false,
+      "priority_rank": 22
+    }
+  ],
+  "categories": [
+    {
+      "category_id": "transport",
+      "category_name": "Transport / Cab / Toll / Metro",
+      "color_key": "cat_blue",
+      "light_hex": "#1E6091",
+      "dark_hex": "#64B5F6",
+      "merchant_keywords": "uber,ola,rapido,fastag,toll,metro,rail,irctc,fuel,petrol,diesel",
+      "default_gst_rate": 0.05
+    },
+    {
+      "category_id": "dining",
+      "category_name": "Dining & Food",
+      "color_key": "cat_coral",
+      "light_hex": "#C85A32",
+      "dark_hex": "#FF8A65",
+      "merchant_keywords": "restaurant,cafe,royal china,zomato,swiggy,hotel,tea,coffee,catering",
+      "default_gst_rate": 0.05
+    },
+    {
+      "category_id": "groceries",
+      "category_name": "Groceries & Essentials",
+      "color_key": "cat_emerald",
+      "light_hex": "#2D7D5F",
+      "dark_hex": "#66BB9A",
+      "merchant_keywords": "dmart,blinkit,zepto,bigbasket,mart,kirana,office pantry",
+      "default_gst_rate": 0.05
+    },
+    {
+      "category_id": "utilities",
+      "category_name": "Utilities & Bills",
+      "color_key": "cat_indigo",
+      "light_hex": "#4C56A8",
+      "dark_hex": "#9FA8DA",
+      "merchant_keywords": "electricity,bescom,msedcl,airtel,jio,broadband,internet,gas,water,rent",
+      "default_gst_rate": 0.18
+    },
+    {
+      "category_id": "shopping",
+      "category_name": "Shopping & Lifestyle",
+      "color_key": "cat_plum",
+      "light_hex": "#8E4585",
+      "dark_hex": "#CE93D8",
+      "merchant_keywords": "amazon,flipkart,stationery,supplies,hardware,electronics",
+      "default_gst_rate": 0.18
+    },
+    {
+      "category_id": "health",
+      "category_name": "Health & Pharmacy",
+      "color_key": "cat_teal",
+      "light_hex": "#00796B",
+      "dark_hex": "#4DB6AC",
+      "merchant_keywords": "pharmacy,apollo,medplus,clinic,hospital,medical",
+      "default_gst_rate": 0.12
+    },
+    {
+      "category_id": "travel",
+      "category_name": "Travel & Lodging",
+      "color_key": "cat_ochre",
+      "light_hex": "#B27A00",
+      "dark_hex": "#FFD54F",
+      "merchant_keywords": "indigo,air india,makemytrip,goibibo,marriott,taj,oyo,lodging,flight",
+      "default_gst_rate": 0.12
+    },
+    {
+      "category_id": "misc",
+      "category_name": "Misc / Uncategorized",
+      "color_key": "cat_slate",
+      "light_hex": "#5C6B73",
+      "dark_hex": "#B0BEC5",
+      "merchant_keywords": "",
+      "default_gst_rate": 0.0
+    }
+  ]
+}

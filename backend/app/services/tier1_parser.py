@@ -1,0 +1,292 @@
+"""Tier-1 deterministic Indian bank/UPI/FASTag/card SMS parser and account matcher."""
+
+from __future__ import annotations
+
+import re
+
+from app.logging_utils import format_ist
+from app.models.schemas import (
+    AccountRecord,
+    CategoryRecord,
+    ExtractedExpenseItem,
+    PaymentMode,
+    RankedAccountSuggestion,
+    TxType,
+)
+
+# OCR ambiguity normalization helper (e.g., FASTag tag ending 2CA0 <-> 2CAO).
+_OCR_ALNUM_MAP = str.maketrans({"0": "o", "1": "i"})
+
+_AMOUNT_RE = re.compile(
+    r"(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)",
+    re.IGNORECASE,
+)
+
+_FASTAG_DEBIT_RE = re.compile(
+    r"(?:deducted|debited|paid|charged)\s*(?:for)?\s*(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)"
+    r"|(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:has been\s*)?(?:deducted|debited)",
+    re.IGNORECASE,
+)
+
+_FASTAG_PLAZA_RE = re.compile(
+    r"(?:at|@)\s+([A-Za-z0-9 &\-/]+?)(?:\s+on\s|\s+dated|\s+bal|\s+avl|\.|$)",
+    re.IGNORECASE,
+)
+
+_MERCHANT_AT_RE = re.compile(
+    r"(?:at|to|towards|info:?\s*)\s+([A-Za-z0-9][A-Za-z0-9 &.\-/']{1,45}?)"
+    r"(?:\s+on\s|\s+ref|\s+upi|\s+avl|\s+bal|\s+if not|\.|\(|$)",
+    re.IGNORECASE,
+)
+
+_LAST4_RE = re.compile(
+    r"(?:a/c|acct?|account|card|xx+|ending(?:\s+with)?)\s*[\-*xX]*([A-Za-z0-9]{4})\b",
+    re.IGNORECASE,
+)
+
+_VEHICLE_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z]{1,2}\d{4})\b", re.IGNORECASE)
+
+_DATETIME_RE = re.compile(r"(\d{2})[-/](\d{2})[-/](\d{2,4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?")
+
+_ISO_DATETIME_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?")
+
+_CC_BILL_PAYMENT_RE = re.compile(
+    r"(?:credit\s*card\s*(?:bill\s*)?payment|payment\s*(?:of\s*.{0,20})?received\s*(?:towards|for)\s*(?:your\s*)?(?:credit\s*)?card|"
+    r"thank\s*you\s*for\s*(?:your\s*)?payment\s*towards\s*(?:credit\s*)?card|bill\s*pay.*credit\s*card)",
+    re.IGNORECASE,
+)
+
+_REFUND_RE = re.compile(
+    r"\b(?:refund(?:ed)?|reversed|reversal|credited\s+back|cashback\s+refund)\b", re.IGNORECASE
+)
+_DEBIT_RE = re.compile(
+    r"\b(?:debited|spent|deducted|paid|charged|purchase|txn\s+of|sent\s+rs)\b", re.IGNORECASE
+)
+_BALANCE_CLAUSE_RE = re.compile(
+    r"\b(?:avl|avail(?:able)?|curr(?:ent)?|updated|closing)\s*(?:bal(?:ance)?|limit)\b.*",
+    re.IGNORECASE,
+)
+
+
+def normalize_ocr_token(value: str) -> str:
+    """Normalize O/0 and I/1 OCR ambiguities for robust account/tag token matching."""
+    return re.sub(r"[^a-z0-9]", "", value.lower()).translate(_OCR_ALNUM_MAP)
+
+
+def _clean_amount(raw: str) -> float:
+    return round(float(raw.replace(",", "")), 2)
+
+
+def _extract_datetime_ist(text: str, fallback_ist: str) -> str:
+    iso = _ISO_DATETIME_RE.search(text)
+    if iso:
+        y, mo, d, h, mi, s = iso.groups()
+        return f"{y}-{mo}-{d} {h}:{mi}:{s or '00'}"
+    m = _DATETIME_RE.search(text)
+    if m:
+        d, mo, y, h, mi, s = m.groups()
+        year = f"20{y}" if len(y) == 2 else y
+        return f"{year}-{mo}-{d} {h or '00'}:{mi or '00'}:{s or '00'}"
+    return fallback_ist
+
+
+def _extract_primary_amount(text: str) -> float | None:
+    # Strip trailing balance clauses first so available balance is never chosen.
+    stripped = _BALANCE_CLAUSE_RE.sub("", text)
+    if "fastag" in text.lower() or "toll" in text.lower():
+        m = _FASTAG_DEBIT_RE.search(stripped)
+        if m:
+            raw = m.group(1) or m.group(2)
+            if raw:
+                return _clean_amount(raw)
+    amounts = [_clean_amount(m.group(1)) for m in _AMOUNT_RE.finditer(stripped)]
+    return amounts[0] if amounts else None
+
+
+def _detect_payment_mode(text: str, sender: str) -> PaymentMode | None:
+    lower = f"{sender} {text}".lower()
+    if "fastag" in lower or "toll" in lower:
+        return PaymentMode.FASTAG
+    if "upi" in lower or "vpa" in lower or "gpay" in lower or "phonepe" in lower:
+        return PaymentMode.UPI
+    if "credit card" in lower or "cc xx" in lower or "card ending" in lower:
+        return PaymentMode.CREDIT_CARD
+    if "debit card" in lower or "pos " in lower:
+        return PaymentMode.DEBIT_CARD
+    if "netbanking" in lower or "neft" in lower or "imps" in lower or "rtgs" in lower:
+        return PaymentMode.NETBANKING
+    if "a/c" in lower or "acct" in lower or "account" in lower:
+        return PaymentMode.UPI if "upi" in lower else PaymentMode.NETBANKING
+    if "cash" in lower:
+        return PaymentMode.CASH
+    return None
+
+
+def _detect_category(merchant: str, text: str, categories: list[CategoryRecord]) -> str:
+    haystack = f"{merchant} {text}".lower()
+    if "toll" in haystack or "fastag" in haystack or "metro" in haystack:
+        return "Transport / Cab / Toll / Metro"
+    for cat in categories:
+        if any(kw.lower() in haystack for kw in cat.merchant_keywords if kw):
+            return cat.category_name
+    return "Misc / Uncategorized"
+
+
+def rank_accounts(
+    accounts: list[AccountRecord],
+    owner: str | None = None,
+    sender: str = "",
+    text: str = "",
+    payment_mode: PaymentMode | None = None,
+) -> list[RankedAccountSuggestion]:
+    """Deterministically score and rank accounts using sender, last4, mode, and O/0-normalized tokens."""
+    norm_text = normalize_ocr_token(text)
+    lower_text = text.lower()
+    norm_sender = sender.upper().strip()
+    sender_tail = norm_sender.split("-")[-1] if "-" in norm_sender else norm_sender
+    last4_matches = {normalize_ocr_token(m.group(1)) for m in _LAST4_RE.finditer(text)}
+    vehicle_matches = {normalize_ocr_token(m.group(1)) for m in _VEHICLE_RE.finditer(text)}
+
+    ranked: list[RankedAccountSuggestion] = []
+    for acc in accounts:
+        if not acc.is_active:
+            continue
+        score = 0.0
+        if owner and acc.owner == owner:
+            score += 15.0
+        elif acc.owner == "shared":
+            score += 5.0
+
+        if payment_mode and acc.payment_mode == payment_mode.value:
+            score += 25.0
+        elif payment_mode == PaymentMode.NETBANKING and acc.payment_mode in {
+            "UPI",
+            "DEBIT_CARD",
+            "NETBANKING",
+        }:
+            score += 10.0
+
+        if sender_tail and any(
+            sender_tail in s.upper() or s.upper() in norm_sender for s in acc.dlt_senders if s
+        ):
+            score += 30.0
+
+        if acc.last4:
+            norm_last4 = normalize_ocr_token(acc.last4)
+            if norm_last4 in last4_matches or norm_last4 in norm_text:
+                score += 40.0
+
+        for tok in acc.match_tokens:
+            clean_tok = tok.lower().strip()
+            if not clean_tok:
+                continue
+            norm_tok = normalize_ocr_token(clean_tok)
+            if norm_tok in vehicle_matches:
+                score += 45.0
+            elif norm_tok and norm_tok in norm_text:
+                score += 18.0
+            elif clean_tok in lower_text:
+                score += 15.0
+
+        # Priority tie-breaker (lower rank number = higher priority)
+        score += max(0.0, (100 - acc.priority_rank) / 100.0)
+        ranked.append(
+            RankedAccountSuggestion(
+                account_id=acc.account_id,
+                display_name=acc.display_name,
+                owner=acc.owner,
+                payment_mode=acc.payment_mode,
+                score=round(score, 2),
+            )
+        )
+
+    ranked.sort(key=lambda r: r.score, reverse=True)
+    return ranked
+
+
+def bind_cash_account(payer: str | None, accounts: list[AccountRecord]) -> str | None:
+    if not payer:
+        return "shared_cash"
+    candidate = f"{payer.lower()}_cash"
+    for acc in accounts:
+        if acc.account_id == candidate:
+            return candidate
+    return "shared_cash"
+
+
+def parse_tier1_sms(
+    raw_text: str,
+    sender: str,
+    logged_by: str,
+    accounts: list[AccountRecord],
+    categories: list[CategoryRecord],
+    fallback_timestamp_ist: str | None = None,
+) -> ExtractedExpenseItem | None:
+    """Parse standard Indian bank/UPI/card/FASTag SMS deterministically.
+
+    Returns None when the text is too ambiguous for Tier-1 and should route to Gemini Tier-2.
+    """
+    text = " ".join(raw_text.strip().split())
+    if not text:
+        return None
+
+    is_cc_bill = bool(_CC_BILL_PAYMENT_RE.search(text))
+    is_refund = bool(_REFUND_RE.search(text)) and not is_cc_bill
+    is_debit = bool(_DEBIT_RE.search(text))
+
+    if not (is_cc_bill or is_refund or is_debit):
+        return None
+
+    amount = _extract_primary_amount(text)
+    if amount is None or amount <= 0:
+        return None
+
+    fallback_ist = fallback_timestamp_ist or format_ist()
+    tx_dt = _extract_datetime_ist(text, fallback_ist)
+    payment_mode = _detect_payment_mode(text, sender)
+
+    merchant = ""
+    if payment_mode == PaymentMode.FASTAG:
+        pm = _FASTAG_PLAZA_RE.search(text)
+        merchant = pm.group(1).strip() if pm else "Toll Plaza"
+    elif is_cc_bill:
+        merchant = "Credit Card Bill Payment"
+    else:
+        mm = _MERCHANT_AT_RE.search(text)
+        merchant = mm.group(1).strip(" .,-") if mm else (sender or "Unknown Merchant")
+
+    tx_type = (
+        TxType.TRANSFER_INTERNAL if is_cc_bill else (TxType.REFUND if is_refund else TxType.EXPENSE)
+    )
+    ranked = rank_accounts(
+        accounts=accounts,
+        owner=logged_by,
+        sender=sender,
+        text=text,
+        payment_mode=payment_mode,
+    )
+    matched_account_id: str | None = None
+    if payment_mode == PaymentMode.CASH:
+        matched_account_id = bind_cash_account(logged_by, accounts)
+    elif ranked and ranked[0].score >= 35.0:
+        matched_account_id = ranked[0].account_id
+
+    category = "Utilities & Bills" if is_cc_bill else _detect_category(merchant, text, categories)
+
+    return ExtractedExpenseItem(
+        tx_datetime_ist=tx_dt,
+        merchant_raw=merchant,
+        merchant_canonical=merchant,
+        category=category,
+        amount_subtotal=amount,
+        tax_amount=0.0,
+        optional_charge_amount=0.0,
+        amount_gross=amount,
+        amount_net=amount,
+        payment_mode=payment_mode,
+        account_id=matched_account_id,
+        payer=logged_by,
+        tx_type=tx_type,
+        notes=f"Tier-1 SMS ({sender})" if sender else "Tier-1 SMS",
+        confidence=0.95 if matched_account_id else 0.8,
+    )

@@ -1,0 +1,138 @@
+package com.family.expensetracker.data.remote
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class AccountDto(
+    @SerialName("account_id") val accountId: String,
+    @SerialName("display_name") val displayName: String,
+    val owner: String,
+    @SerialName("payment_mode") val paymentMode: String,
+    @SerialName("priority_rank") val priorityRank: Int = 100,
+)
+
+@Serializable
+data class CategoryDto(
+    @SerialName("category_id") val categoryId: String,
+    @SerialName("category_name") val categoryName: String,
+    @SerialName("color_key") val colorKey: String,
+    @SerialName("light_hex") val lightHex: String,
+    @SerialName("dark_hex") val darkHex: String,
+)
+
+@Serializable
+data class IngestRequestDto(
+    @SerialName("source_channel") val sourceChannel: String,
+    @SerialName("raw_text") val rawText: String = "",
+    @SerialName("sender_or_origin") val senderOrOrigin: String = "",
+    @SerialName("timestamp_ist") val timestampIst: String? = null,
+    @SerialName("account_hint") val accountHint: String? = null,
+    @SerialName("payer_hint") val payerHint: String? = null,
+    @SerialName("category_hint") val categoryHint: String? = null,
+    @SerialName("amount_hint") val amountHint: Double? = null,
+    @SerialName("note_override") val noteOverride: String? = null,
+    @SerialName("file_name") val fileName: String? = null,
+    @SerialName("mime_type") val mimeType: String? = null,
+    @SerialName("file_base64") val fileBase64: String? = null,
+)
+
+@Serializable
+data class RankedAccountDto(
+    @SerialName("account_id") val accountId: String,
+    @SerialName("display_name") val displayName: String,
+    val owner: String,
+    @SerialName("payment_mode") val paymentMode: String,
+    val score: Double,
+)
+
+@Serializable
+data class IngestResponseDto(
+    @SerialName("raw_event_id") val rawEventId: String,
+    @SerialName("tx_ids") val txIds: List<String>,
+    val status: String,
+    @SerialName("clarification_needed") val clarificationNeeded: Boolean,
+    @SerialName("clarification_reason") val clarificationReason: String = "",
+    @SerialName("ranked_accounts") val rankedAccounts: List<RankedAccountDto> = emptyList(),
+    @SerialName("dedup_outcome") val dedupOutcome: String = "NONE",
+)
+
+@Serializable
+data class StagedTransactionDto(
+    @SerialName("tx_id") val txId: String,
+    @SerialName("tx_datetime_ist") val txDatetimeIst: String,
+    @SerialName("indian_fy") val indianFy: String = "",
+    @SerialName("month_key") val monthKey: String = "",
+    @SerialName("merchant_canonical") val merchantCanonical: String,
+    val category: String,
+    @SerialName("amount_subtotal") val amountSubtotal: Double = 0.0,
+    @SerialName("tax_amount") val taxAmount: Double = 0.0,
+    @SerialName("amount_gross") val amountGross: Double = 0.0,
+    @SerialName("amount_net") val amountNet: Double = 0.0,
+    @SerialName("tx_type") val txType: String = "EXPENSE",
+    @SerialName("payment_mode") val paymentMode: String? = null,
+    @SerialName("account_id") val accountId: String? = null,
+    val payer: String = "shared",
+    @SerialName("drive_file_url") val driveFileUrl: String = "",
+    val status: String,
+    @SerialName("clarification_reason") val clarificationReason: String = "",
+    val notes: String = "",
+    @SerialName("updated_at_ist") val updatedAtIst: String,
+)
+
+@Serializable
+data class ExpensePatchDto(
+    @SerialName("updated_at_ist") val updatedAtIst: String,
+    @SerialName("account_id") val accountId: String? = null,
+    @SerialName("payment_mode") val paymentMode: String? = null,
+    val payer: String? = null,
+    val category: String? = null,
+    @SerialName("amount_net") val amountNet: Double? = null,
+    val notes: String? = null,
+    val status: String? = null,
+    @SerialName("keep_both") val keepBoth: Boolean = false,
+)
+
+@Serializable
+data class CategoryRollupDto(
+    @SerialName("category_id") val categoryId: String,
+    @SerialName("category_name") val categoryName: String,
+    @SerialName("color_key") val colorKey: String,
+    @SerialName("light_hex") val lightHex: String,
+    @SerialName("dark_hex") val darkHex: String,
+    @SerialName("subtotal_inr") val subtotalInr: Double,
+    @SerialName("tax_inr") val taxInr: Double,
+    @SerialName("net_spend_inr") val netSpendInr: Double,
+    @SerialName("tx_count") val txCount: Int,
+)
+
+@Serializable
+data class MemberRollupDto(
+    @SerialName("member_id") val memberId: String,
+    @SerialName("display_name") val displayName: String,
+    @SerialName("subtotal_inr") val subtotalInr: Double,
+    @SerialName("tax_inr") val taxInr: Double,
+    @SerialName("net_spend_inr") val netSpendInr: Double,
+    @SerialName("tx_count") val txCount: Int,
+)
+
+@Serializable
+data class SummaryDto(
+    val period: String,
+    @SerialName("indian_fy") val indianFy: String,
+    @SerialName("total_subtotal_inr") val totalSubtotalInr: Double,
+    @SerialName("total_tax_inr") val totalTaxInr: Double,
+    @SerialName("total_net_spend_inr") val totalNetSpendInr: Double,
+    @SerialName("pending_count") val pendingCount: Int,
+    @SerialName("by_category") val byCategory: List<CategoryRollupDto>,
+    @SerialName("by_member") val byMember: List<MemberRollupDto>,
+)
+
+@Serializable
+data class OtaVersionDto(
+    @SerialName("version_code") val versionCode: Int,
+    @SerialName("version_name") val versionName: String,
+    @SerialName("download_url") val downloadUrl: String,
+    val sha256: String,
+    @SerialName("release_notes") val releaseNotes: String,
+)

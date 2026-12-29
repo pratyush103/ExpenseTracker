@@ -1,0 +1,246 @@
+package com.family.expensetracker
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.PendingActions
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.family.expensetracker.data.local.AppDatabase
+import com.family.expensetracker.data.local.PendingCaptureEntity
+import com.family.expensetracker.data.local.SecurePrefs
+import com.family.expensetracker.data.remote.ApiClientFactory
+import com.family.expensetracker.data.remote.ExpensePatchDto
+import com.family.expensetracker.data.remote.StagedTransactionDto
+import com.family.expensetracker.data.remote.SummaryDto
+import com.family.expensetracker.data.worker.IngestUploadWorker
+import com.family.expensetracker.notification.ClarificationNotifier
+import com.family.expensetracker.ui.components.QuickCashSheet
+import com.family.expensetracker.ui.screens.ActivityScreen
+import com.family.expensetracker.ui.screens.PendingScreen
+import com.family.expensetracker.ui.screens.SettingsScreen
+import com.family.expensetracker.ui.theme.ExpenseTrackerTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+class MainActivity : ComponentActivity() {
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { /* Permissions handled gracefully inside receivers */ }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val perms = buildList {
+            add(Manifest.permission.RECEIVE_SMS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        permissionLauncher.launch(perms.toTypedArray())
+
+        val prefs = SecurePrefs(applicationContext)
+
+        setContent {
+            var dynamicColor by remember { mutableStateOf(prefs.dynamicColorEnabled) }
+            var darkOverride by remember { mutableStateOf(prefs.darkModeOverride) }
+            val systemDark = isSystemInDarkTheme()
+            val effectiveDark = when (darkOverride) {
+                "light" -> false
+                "dark" -> true
+                else -> systemDark
+            }
+
+            ExpenseTrackerTheme(darkTheme = effectiveDark, dynamicColor = dynamicColor) {
+                val context = LocalContext.current
+                val scope = rememberCoroutineScope()
+                val db = remember { AppDatabase.get(context) }
+                val queuedCount by db.captureDao().observeQueuedCount().collectAsState(initial = 0)
+
+                var selectedTab by remember { mutableIntStateOf(0) } // 0=Pending, 1=Activity
+                var showSettings by remember { mutableStateOf(false) }
+                var showQuickCash by remember { mutableStateOf(false) }
+                var pendingItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
+                var recentItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
+                var summary by remember { mutableStateOf<SummaryDto?>(null) }
+
+                suspend fun refresh() {
+                    val api = ApiClientFactory.create(context) ?: return
+                    runCatching {
+                        val (p, r, s) = withContext(Dispatchers.IO) {
+                            Triple(api.getPending(), api.getRecent(), api.getSummary())
+                        }
+                        pendingItems = p
+                        recentItems = r
+                        summary = s
+                    }
+                }
+
+                LaunchedEffect(showSettings) {
+                    if (!showSettings) refresh()
+                }
+
+                if (showSettings) {
+                    SettingsScreen(
+                        prefs = prefs,
+                        onThemeChanged = { dyn, dark ->
+                            dynamicColor = dyn
+                            darkOverride = dark
+                        },
+                        onBack = { showSettings = false },
+                    )
+                } else {
+                    Scaffold(
+                        topBar = {
+                            TopAppBar(
+                                title = {
+                                    Text(if (selectedTab == 0) "Pending Review" else "Business Activity")
+                                },
+                                actions = {
+                                    IconButton(onClick = { showSettings = true }) {
+                                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                                    }
+                                },
+                            )
+                        },
+                        floatingActionButton = {
+                            FloatingActionButton(onClick = { showQuickCash = true }) {
+                                Icon(Icons.Default.Add, contentDescription = "Quick Cash Entry")
+                            }
+                        },
+                        bottomBar = {
+                            NavigationBar {
+                                NavigationBarItem(
+                                    selected = selectedTab == 0,
+                                    onClick = { selectedTab = 0 },
+                                    icon = {
+                                        BadgedBox(
+                                            badge = {
+                                                if (pendingItems.isNotEmpty()) {
+                                                    Badge { Text("${pendingItems.size}") }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(Icons.Default.PendingActions, contentDescription = "Pending")
+                                        }
+                                    },
+                                    label = { Text("Pending") },
+                                )
+                                NavigationBarItem(
+                                    selected = selectedTab == 1,
+                                    onClick = { selectedTab = 1 },
+                                    icon = { Icon(Icons.Default.Assessment, contentDescription = "Activity") },
+                                    label = { Text("Activity") },
+                                )
+                            }
+                        },
+                    ) { innerPadding ->
+                        Box(modifier = Modifier.padding(innerPadding)) {
+                            if (selectedTab == 0) {
+                                PendingScreen(
+                                    pendingItems = pendingItems,
+                                    queuedOfflineCount = queuedCount,
+                                    onPickAccount = { item ->
+                                        startActivity(
+                                            Intent(context, AccountPickerActivity::class.java).apply {
+                                                putExtra(ClarificationNotifier.EXTRA_TX_ID, item.txId)
+                                            }
+                                        )
+                                    },
+                                    onKeepBoth = { item ->
+                                        scope.launch {
+                                            val api = ApiClientFactory.create(context) ?: return@launch
+                                            runCatching {
+                                                withContext(Dispatchers.IO) {
+                                                    api.patchExpense(
+                                                        item.txId,
+                                                        ExpensePatchDto(
+                                                            updatedAtIst = item.updatedAtIst,
+                                                            keepBoth = true,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                            refresh()
+                                        }
+                                    },
+                                    onRefresh = { scope.launch { refresh() } },
+                                )
+                            } else {
+                                ActivityScreen(
+                                    summary = summary,
+                                    recentItems = recentItems,
+                                )
+                            }
+                        }
+                    }
+
+                    if (showQuickCash) {
+                        QuickCashSheet(
+                            defaultMemberId = prefs.activeMemberId,
+                            onDismiss = { showQuickCash = false },
+                            onSubmit = { amount, payer, category, note ->
+                                scope.launch {
+                                    val ts = ZonedDateTime.now(ZoneId.of("Asia/Kolkata"))
+                                        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+                                    withContext(Dispatchers.IO) {
+                                        db.captureDao().insert(
+                                            PendingCaptureEntity(
+                                                sourceChannel = "QUICK_CASH",
+                                                amountHint = amount,
+                                                payerHint = payer,
+                                                categoryHint = category,
+                                                noteOverride = note,
+                                                timestampIst = ts,
+                                            )
+                                        )
+                                    }
+                                    IngestUploadWorker.enqueue(context)
+                                    refresh()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

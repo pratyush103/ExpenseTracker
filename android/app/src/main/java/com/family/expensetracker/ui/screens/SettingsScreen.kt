@@ -1,0 +1,243 @@
+package com.family.expensetracker.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.family.expensetracker.BuildConfig
+import com.family.expensetracker.data.local.SecurePrefs
+import com.family.expensetracker.data.worker.MetadataSyncWorker
+import com.family.expensetracker.ota.OtaUpdater
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    prefs: SecurePrefs,
+    onThemeChanged: (dynamicEnabled: Boolean, darkOverride: String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var apiUrl by remember { mutableStateOf(prefs.apiBaseUrl) }
+    var bearerToken by remember { mutableStateOf(prefs.bearerToken) }
+    var sheetUrl by remember { mutableStateOf(prefs.sheetUrl) }
+    var activeMember by remember { mutableStateOf(prefs.activeMemberId) }
+    var dynamicColor by remember { mutableStateOf(prefs.dynamicColorEnabled) }
+    var darkOverride by remember { mutableStateOf(prefs.darkModeOverride) }
+    var nlsEnabled by remember { mutableStateOf(prefs.notificationListenerEnabled) }
+    var otaStatus by remember { mutableStateOf("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})") }
+    var savedMessage by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Settings & Device Setup", style = MaterialTheme.typography.headlineSmall)
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Backend Connection", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(
+                    value = apiUrl,
+                    onValueChange = { apiUrl = it },
+                    label = { Text("Cloud Run API URL") },
+                    placeholder = { Text("https://expense-api-xxx.a.run.app") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = bearerToken,
+                    onValueChange = { bearerToken = it },
+                    label = { Text("Per-Device Bearer Token") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = sheetUrl,
+                    onValueChange = { sheetUrl = it },
+                    label = { Text("Google Sheet URL (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("Active Business Member", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("p1" to "Pratyush", "p2" to "Utkarsh", "p3" to "Dipashri").forEach { (id, label) ->
+                        FilterChip(
+                            selected = activeMember == id,
+                            onClick = { activeMember = id },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        prefs.apiBaseUrl = apiUrl
+                        prefs.bearerToken = bearerToken
+                        prefs.sheetUrl = sheetUrl
+                        prefs.activeMemberId = activeMember
+                        MetadataSyncWorker.enqueue(context)
+                        savedMessage = "Saved securely in EncryptedSharedPreferences"
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Save Credentials") }
+                if (savedMessage.isNotBlank()) {
+                    Text(savedMessage, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Material You & Appearance", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Dynamic Wallpaper Colors (Charts stay locked)")
+                    Switch(
+                        checked = dynamicColor,
+                        onCheckedChange = {
+                            dynamicColor = it
+                            prefs.dynamicColorEnabled = it
+                            onThemeChanged(it, darkOverride)
+                        },
+                    )
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (mode, label) ->
+                        FilterChip(
+                            selected = darkOverride == mode,
+                            onClick = {
+                                darkOverride = mode
+                                prefs.darkModeOverride = mode
+                                onThemeChanged(dynamicColor, mode)
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Sub-₹500 Alert Resilience", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Enable Notification Listener")
+                    Switch(
+                        checked = nlsEnabled,
+                        onCheckedChange = {
+                            nlsEnabled = it
+                            prefs.notificationListenerEnabled = it
+                        },
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Open Android Notification Access") }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Ledger & OTA Updates", style = MaterialTheme.typography.titleMedium)
+                Text(otaStatus, style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                otaStatus = when (val res = OtaUpdater.checkForUpdate(context)) {
+                                    is OtaUpdater.CheckResult.NotConfigured -> "Configure API URL & token first"
+                                    is OtaUpdater.CheckResult.UpToDate -> "Up to date (v${res.currentVersion})"
+                                    is OtaUpdater.CheckResult.UpdateAvailable ->
+                                        "Update available: v${res.info.versionName} (${res.info.releaseNotes})"
+                                    is OtaUpdater.CheckResult.Error -> "Check failed: ${res.message}"
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Check OTA") }
+
+                    if (sheetUrl.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sheetUrl)))
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Open Sheet") }
+                    }
+                }
+            }
+        }
+
+        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+            Text("Back to Dashboard")
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
