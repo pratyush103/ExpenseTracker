@@ -82,6 +82,11 @@
             android:name=".notification.QuickAccountReplyReceiver"
             android:exported="false" />
 
+        <!-- Self-hosted OTA PackageInstaller status receiver -->
+        <receiver
+            android:name=".ota.OtaInstallReceiver"
+            android:exported="false" />
+
         <!-- Optional toggleable NotificationListenerService for sub-INR 500 UPI/bank alerts -->
         <service
             android:name=".capture.ExpenseNotificationListener"

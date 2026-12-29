@@ -39,11 +39,15 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 1
-    ota_latest_version_name: str = "1.0.0"
-    ota_download_url: str = "https://github.com/pratyush103/ExpenseTracker/releases/latest"
-    ota_sha256: str = ""
-    ota_release_notes: str = "Initial release"
+    ota_latest_version_code: int = 3
+    ota_latest_version_name: str = "1.1.1"
+    ota_download_url: str = (
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.1-test.1/app-release.apk"
+    )
+    ota_sha256: str = "48216005a1ef4787fc7e7c667bdd058603a082e290600e9473524dc8266d573e"
+    ota_release_notes: str = (
+        "WorkManager Sync Now button, Fetch Past SMS with DatePicker horizon, and one-tap GitHub/Cloud Run OTA installer."
+    )
 
     # Limits
     max_upload_bytes: int = 12 * 1024 * 1024  # 12 MiB

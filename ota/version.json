@@ -1,0 +1,7 @@
+{
+  "version_code": 3,
+  "version_name": "1.1.1",
+  "download_url": "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.1-test.1/app-release.apk",
+  "sha256": "48216005a1ef4787fc7e7c667bdd058603a082e290600e9473524dc8266d573e",
+  "release_notes": "WorkManager Sync Now button, Fetch Past SMS with DatePicker horizon, and one-tap GitHub/Cloud Run OTA installer."
+}

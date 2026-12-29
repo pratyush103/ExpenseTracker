@@ -402,3 +402,14 @@ def test_optimistic_lock_409_etag_lock_exclusivity_and_retention_floor():
     remaining_ids = {e.raw_event_id for e in repo.list_raw_events()}
     assert "raw-keep" in remaining_ids
     assert "raw-old" not in remaining_ids
+
+
+def test_ota_version_endpoint():
+    client, _, _ = _make_client()
+    resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["version_code"] == 3
+    assert data["version_name"] == "1.1.1"
+    assert len(data["sha256"]) == 64
+    assert data["download_url"].endswith("/app-release.apk")

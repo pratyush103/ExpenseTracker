@@ -13,11 +13,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,6 +40,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.family.expensetracker.BuildConfig
 import com.family.expensetracker.data.local.SecurePrefs
+import com.family.expensetracker.data.remote.OtaVersionDto
 import com.family.expensetracker.data.worker.MetadataSyncWorker
 import com.family.expensetracker.ota.OtaUpdater
 import kotlinx.coroutines.launch
@@ -63,6 +67,8 @@ fun SettingsScreen(
     var darkOverride by remember { mutableStateOf(prefs.darkModeOverride) }
     var nlsEnabled by remember { mutableStateOf(prefs.notificationListenerEnabled) }
     var otaStatus by remember { mutableStateOf("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})") }
+    var availableUpdate by remember { mutableStateOf<OtaVersionDto?>(null) }
+    var isDownloadingOta by remember { mutableStateOf(false) }
     var savedMessage by remember { mutableStateOf("") }
 
     Column(
@@ -237,19 +243,59 @@ fun SettingsScreen(
             ) {
                 Text("Ledger & OTA Updates", style = MaterialTheme.typography.titleMedium)
                 Text(otaStatus, style = MaterialTheme.typography.bodyMedium)
+                availableUpdate?.let { update ->
+                    Button(
+                        onClick = {
+                            isDownloadingOta = true
+                            otaStatus = "Downloading v${update.versionName}…"
+                            scope.launch {
+                                val res = OtaUpdater.downloadAndVerify(context, update)
+                                isDownloadingOta = false
+                                res.onSuccess { apkFile ->
+                                    otaStatus = "SHA-256 verified — opening Android installer…"
+                                    runCatching { OtaUpdater.installApk(context, apkFile) }
+                                        .onFailure { err ->
+                                            otaStatus = "Install failed: ${err.message}. Allow 'Install unknown apps' in Settings."
+                                        }
+                                }.onFailure { err ->
+                                    otaStatus = "Download failed: ${err.message}"
+                                }
+                            }
+                        },
+                        enabled = !isDownloadingOta,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (isDownloadingOta) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Downloading & verifying…")
+                        } else {
+                            Text("Download & Install v${update.versionName}")
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
                             scope.launch {
-                                otaStatus = when (val res = OtaUpdater.checkForUpdate(context)) {
-                                    is OtaUpdater.CheckResult.NotConfigured -> "Configure API URL & token first"
-                                    is OtaUpdater.CheckResult.UpToDate -> "Up to date (v${res.currentVersion})"
-                                    is OtaUpdater.CheckResult.UpdateAvailable ->
-                                        "Update available: v${res.info.versionName} (${res.info.releaseNotes})"
-                                    is OtaUpdater.CheckResult.Error -> "Check failed: ${res.message}"
+                                otaStatus = "Checking for updates…"
+                                when (val res = OtaUpdater.checkForUpdate(context)) {
+                                    is OtaUpdater.CheckResult.UpToDate -> {
+                                        availableUpdate = null
+                                        otaStatus = "Up to date (v${res.currentVersion})"
+                                    }
+                                    is OtaUpdater.CheckResult.UpdateAvailable -> {
+                                        availableUpdate = res.info
+                                        otaStatus = "Update available: v${res.info.versionName} — ${res.info.releaseNotes}"
+                                    }
+                                    is OtaUpdater.CheckResult.Error -> {
+                                        availableUpdate = null
+                                        otaStatus = "Check failed: ${res.message}"
+                                    }
                                 }
                             }
                         },
+                        enabled = !isDownloadingOta,
                         modifier = Modifier.weight(1f),
                     ) { Text("Check OTA") }
 
