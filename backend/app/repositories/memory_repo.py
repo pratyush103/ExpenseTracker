@@ -197,6 +197,30 @@ class InMemoryExpenseRepository(BaseExpenseRepository):
         with self._lock:
             return [a.model_copy(deep=True) for a in self.accounts if a.is_active]
 
+    def append_account(self, account: AccountRecord) -> AccountRecord:
+        added = self.append_accounts_batch([account])
+        if added:
+            return added[0]
+        with self._lock:
+            for a in self.accounts:
+                if a.account_id == account.account_id:
+                    return a.model_copy(deep=True)
+        return account.model_copy(deep=True)
+
+    def append_accounts_batch(self, accounts: list[AccountRecord]) -> list[AccountRecord]:
+        if not accounts:
+            return []
+        added: list[AccountRecord] = []
+        with self._lock:
+            existing_ids = {a.account_id for a in self.accounts}
+            for acc in accounts:
+                if acc.account_id not in existing_ids:
+                    copy = acc.model_copy(deep=True)
+                    self.accounts.append(copy)
+                    existing_ids.add(acc.account_id)
+                    added.append(copy)
+        return added
+
     def get_categories(self) -> list[CategoryRecord]:
         with self._lock:
             return [c.model_copy(deep=True) for c in self.categories]
@@ -274,6 +298,17 @@ class InMemoryExpenseRepository(BaseExpenseRepository):
                     latest=current.model_copy(deep=True),
                 )
             self.staged[tx.tx_id] = tx.model_copy(deep=True)
+
+    def update_staged_transactions_batch(self, txs: list[StagedTransaction]) -> int:
+        if not txs:
+            return 0
+        updated = 0
+        with self._lock:
+            for tx in txs:
+                if tx.tx_id in self.staged:
+                    self.staged[tx.tx_id] = tx.model_copy(deep=True)
+                    updated += 1
+        return updated
 
     def append_audit_log(self, entry: AuditLogEntry) -> None:
         with self._lock:

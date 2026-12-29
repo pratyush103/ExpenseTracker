@@ -87,6 +87,7 @@ async def ingest_expense(
         repo=http_request.app.state.repo,
         drive=http_request.app.state.drive,
         gemini=http_request.app.state.gemini,
+        members=http_request.app.state.settings.members,
     )
     try:
         return service.ingest(payload, logged_by=member_id)
@@ -106,5 +107,6 @@ def ingest_batch(
         repo=http_request.app.state.repo,
         drive=http_request.app.state.drive,
         gemini=http_request.app.state.gemini,
+        members=http_request.app.state.settings.members,
     )
     return service.ingest_batch(payload.items, logged_by=member_id)

@@ -9,13 +9,21 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from app.auth import get_current_member
 from app.logging_utils import format_ist
 from app.models.schemas import (
+    AccountRecord,
     AuditLogEntry,
     ExpensePatchRequest,
+    ReparsePendingResponse,
+    SourceChannel,
     StagedTransaction,
     TxStatus,
     TxType,
 )
 from app.repositories import ConflictError
+from app.services.tier1_parser import (
+    build_auto_account,
+    is_incoming_credit_only,
+    parse_tier1_sms,
+)
 
 router = APIRouter(prefix="/api/expenses", tags=["expenses"])
 
@@ -47,6 +55,130 @@ def get_recent_expenses(
     visible = [tx for tx in items if tx.status != TxStatus.MERGED_AUTO]
     visible.sort(key=lambda t: t.tx_datetime_ist, reverse=True)
     return visible[:limit]
+
+
+@router.post("/reparse-pending", response_model=ReparsePendingResponse)
+def reparse_pending_expenses(
+    request: Request,
+    member_id: str = Depends(get_current_member),
+) -> ReparsePendingResponse:
+    repo = request.app.state.repo
+    members = request.app.state.settings.members
+    raw_events = {e.raw_event_id: e for e in repo.list_raw_events()}
+    staged = repo.list_staged_transactions()
+    accounts = list(repo.get_accounts())
+    categories = repo.get_categories()
+
+    new_accounts: list[AccountRecord] = []
+    updates: list[StagedTransaction] = []
+    scanned = 0
+    confirmed = 0
+    updated_still_pending = 0
+    dismissed_credits = 0
+    now_str = format_ist()
+
+    for tx in staged:
+        if tx.status != TxStatus.PENDING_CLARIFICATION or tx.is_locked_by_user:
+            continue
+        raw_ev = next(
+            (
+                raw_events[rid]
+                for rid in tx.merged_raw_event_ids
+                if rid in raw_events
+                and raw_events[rid].source_channel in {SourceChannel.SMS, SourceChannel.NOTIFICATION}
+            ),
+            None,
+        )
+        if raw_ev is None or not raw_ev.raw_text.strip():
+            continue
+
+        scanned += 1
+        snippet = " ".join(raw_ev.raw_text.strip().split())
+        if len(snippet) > 200:
+            snippet = f"{snippet[:199]}…"
+
+        if is_incoming_credit_only(raw_ev.raw_text):
+            tx.status = TxStatus.MERGED_AUTO
+            tx.include_in_spend = False
+            tx.clarification_reason = ""
+            tx.notes = f"Auto-dismissed incoming credit | {snippet[:140]}"
+            tx.updated_at_ist = now_str
+            updates.append(tx)
+            dismissed_credits += 1
+            continue
+
+        parsed = parse_tier1_sms(
+            raw_text=raw_ev.raw_text,
+            sender=raw_ev.sender_or_origin,
+            logged_by=tx.logged_by,
+            accounts=accounts,
+            categories=categories,
+            fallback_timestamp_ist=tx.tx_datetime_ist,
+        )
+        if parsed is None:
+            continue
+
+        if parsed.account_id is None and parsed.payment_mode is not None:
+            auto_acc = build_auto_account(
+                logged_by=tx.logged_by,
+                sender=raw_ev.sender_or_origin,
+                text=raw_ev.raw_text,
+                payment_mode=parsed.payment_mode,
+                member_display_name=members.get(tx.logged_by, tx.logged_by),
+            )
+            if auto_acc is not None:
+                if not any(a.account_id == auto_acc.account_id for a in accounts):
+                    accounts.append(auto_acc)
+                    new_accounts.append(auto_acc)
+                parsed.account_id = auto_acc.account_id
+
+        tx.merchant_canonical = parsed.merchant_canonical or parsed.merchant_raw
+        tx.category = parsed.category
+        tx.payment_mode = parsed.payment_mode
+        tx.account_id = parsed.account_id
+        tx.tx_type = parsed.tx_type
+        tx.include_in_spend = parsed.tx_type != TxType.TRANSFER_INTERNAL
+        notes_val = parsed.notes
+        if snippet and snippet not in notes_val:
+            notes_val = f"{notes_val} | {snippet}".strip(" |")
+        tx.notes = notes_val
+        tx.updated_at_ist = now_str
+
+        if tx.account_id and tx.payment_mode:
+            tx.status = TxStatus.CONFIRMED
+            tx.clarification_reason = ""
+            confirmed += 1
+        else:
+            updated_still_pending += 1
+        updates.append(tx)
+
+    created_ids: list[str] = []
+    if new_accounts:
+        added = repo.append_accounts_batch(new_accounts)
+        created_ids = [a.account_id for a in added]
+    if updates:
+        repo.update_staged_transactions_batch(updates)
+
+    repo.append_audit_log(
+        AuditLogEntry(
+            log_id=f"aud-{uuid.uuid4().hex[:10]}",
+            timestamp_ist=now_str,
+            component="expense-api",
+            action="REPARSE_PENDING",
+            status="OK",
+            details=(
+                f"by={member_id} scanned={scanned} confirmed={confirmed} "
+                f"dismissed_credits={dismissed_credits} accounts_created={len(created_ids)}"
+            ),
+        )
+    )
+    return ReparsePendingResponse(
+        scanned=scanned,
+        confirmed=confirmed,
+        updated_still_pending=updated_still_pending,
+        dismissed_credits=dismissed_credits,
+        accounts_created=created_ids,
+    )
 
 
 @router.patch("/{tx_id}", response_model=StagedTransaction)

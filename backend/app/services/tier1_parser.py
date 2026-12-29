@@ -54,6 +54,67 @@ _LAST4_RE = re.compile(
     re.IGNORECASE,
 )
 
+_NUMERIC_LAST4_RE = re.compile(
+    r"(?:a/c|acct?|account|card|xx+|ending(?:\s+with)?)\s*[\-*xX]*([0-9]{4})\b",
+    re.IGNORECASE,
+)
+
+# Ordered list of (tokens_to_match_upper_or_lower, bank_slug, bank_display_name).
+# Checked against extracted TRAI DLT core first, then full sender + message text.
+_BANK_ISSUERS: list[tuple[tuple[str, ...], str, str]] = [
+    (("yesbnk", "yes bank"), "yesbank", "YES BANK"),
+    (("pnbsms", "-pnb", "punjab national"), "pnb", "PNB"),
+    (("irsms", "rwallet", "indian railway"), "rwallet", "Indian Railways RWallet"),
+    (("hdfcbk", "hdfcbn", "hdfc"), "hdfc", "HDFC Bank"),
+    (("icicib", "icicit", "icici"), "icici", "ICICI Bank"),
+    (("sbibnk", "sbiupi", "sbicrd", "sbiinb", "sbi card", "state bank"), "sbi", "SBI"),
+    (("axisbk", "axis bank"), "axis", "Axis Bank"),
+    (("kotakb", "kotak"), "kotak", "Kotak Bank"),
+    (("idfcfb", "idfcft", "idfc"), "idfc", "IDFC FIRST"),
+    (("indusb", "indusind"), "indusind", "IndusInd Bank"),
+    (("bobtxn", "bobsms", "bank of baroda"), "bob", "Bank of Baroda"),
+    (("canbnk", "canara"), "canara", "Canara Bank"),
+    (("unionb", "union bank"), "union", "Union Bank"),
+    (("fedbnk", "federal bank"), "federal", "Federal Bank"),
+    (("rblbnk", "rbl bank"), "rbl", "RBL Bank"),
+    (("aubank", "au small"), "au", "AU Bank"),
+    (("paytmb", "paytm"), "paytm", "Paytm"),
+    (("amexin", "american express", "amex"), "amex", "Amex"),
+    (("scbank", "standard chartered"), "sc", "Standard Chartered"),
+    (("hsbcin", "hsbc"), "hsbc", "HSBC"),
+    (("citibk", "citi"), "citi", "Citi"),
+    (("mahabk", "bank of maharashtra"), "mahabank", "Bank of Maharashtra"),
+    (("boiind", "bank of india"), "boi", "Bank of India"),
+    (("iobchn", "indian overseas"), "iob", "IOB"),
+    (("centbk", "central bank"), "cbi", "Central Bank"),
+    (("indbnk", "indian bank"), "indianbank", "Indian Bank"),
+    (("airtel", "airtel payments"), "airtelpay", "Airtel Payments Bank"),
+    (("jiopay", "jio payments"), "jiopay", "Jio Payments Bank"),
+    (("amzpay", "amazon pay"), "amazonpay", "Amazon Pay"),
+    (("slicec", "slice"), "slice", "Slice"),
+    (("onecard",), "onecard", "OneCard"),
+]
+
+_MODE_SLUG_MAP: dict[PaymentMode, str] = {
+    PaymentMode.UPI: "upi",
+    PaymentMode.CREDIT_CARD: "cc",
+    PaymentMode.DEBIT_CARD: "dc",
+    PaymentMode.WALLET: "wallet",
+    PaymentMode.NETBANKING: "bank",
+    PaymentMode.FASTAG: "fastag",
+    PaymentMode.CASH: "cash",
+}
+
+_MODE_LABEL_MAP: dict[PaymentMode, str] = {
+    PaymentMode.UPI: "UPI",
+    PaymentMode.CREDIT_CARD: "Credit Card",
+    PaymentMode.DEBIT_CARD: "Debit Card",
+    PaymentMode.WALLET: "Wallet",
+    PaymentMode.NETBANKING: "Account",
+    PaymentMode.FASTAG: "FASTag",
+    PaymentMode.CASH: "Cash",
+}
+
 _VEHICLE_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z]{1,2}\d{4})\b", re.IGNORECASE)
 
 _DATETIME_RE = re.compile(r"(\d{2})[-/](\d{2})[-/](\d{2,4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?")
@@ -119,6 +180,38 @@ def is_incoming_credit_only(raw_text: str) -> bool:
     return bool(_INCOMING_CREDIT_RE.search(text)) and not bool(_REFUND_RE.search(text)) and not bool(_DEBIT_RE.search(text))
 
 
+def extract_dlt_core(sender: str) -> str:
+    """Strip 2-char telecom prefix and trailing 1-char TRAI category suffix (S/P/T/G).
+
+    Examples: 'VA-YESBNK-S' -> 'YESBNK', 'JX-IRSMSa-S' -> 'IRSMSA', 'VM-IDFCFB' -> 'IDFCFB'.
+    """
+    norm = sender.upper().strip()
+    if not norm:
+        return ""
+    if "-" in norm:
+        parts = [p.strip() for p in norm.split("-") if p.strip()]
+        if len(parts) > 1 and len(parts[0]) == 2 and parts[0].isalpha():
+            parts = parts[1:]
+        if len(parts) > 1 and len(parts[-1]) == 1 and parts[-1].isalpha():
+            parts = parts[:-1]
+        return "".join(parts)
+    return norm
+
+
+def detect_bank_issuer(sender: str, text: str) -> tuple[str, str] | None:
+    """Return (bank_slug, bank_display_name) from TRAI DLT sender or SMS body."""
+    core_lower = extract_dlt_core(sender).lower()
+    if core_lower:
+        for tokens, slug, display in _BANK_ISSUERS:
+            if any(tok in core_lower for tok in tokens if "-" not in tok and " " not in tok):
+                return slug, display
+    haystack = f"{sender} {text}".lower()
+    for tokens, slug, display in _BANK_ISSUERS:
+        if any(tok in haystack for tok in tokens):
+            return slug, display
+    return None
+
+
 def _detect_payment_mode(text: str, sender: str) -> PaymentMode | None:
     lower = f"{sender} {text}".lower()
     if "fastag" in lower or "toll" in lower:
@@ -127,7 +220,7 @@ def _detect_payment_mode(text: str, sender: str) -> PaymentMode | None:
         return PaymentMode.WALLET
     if "upi" in lower or "vpa" in lower or "gpay" in lower or "phonepe" in lower:
         return PaymentMode.UPI
-    if "credit card" in lower or "cc xx" in lower or "card ending" in lower:
+    if "sbicrd" in lower or "credit card" in lower or "cc xx" in lower or "card ending" in lower or re.search(r"\bcc\b", lower):
         return PaymentMode.CREDIT_CARD
     if "debit card" in lower or "pos " in lower:
         return PaymentMode.DEBIT_CARD
@@ -137,7 +230,69 @@ def _detect_payment_mode(text: str, sender: str) -> PaymentMode | None:
         return PaymentMode.UPI if "upi" in lower else PaymentMode.NETBANKING
     if "cash" in lower:
         return PaymentMode.CASH
+    if re.search(r"\b(?:debited|spent|deducted|paid|charged|purchase)\b", lower) and detect_bank_issuer(sender, text) is not None:
+        return PaymentMode.NETBANKING
     return None
+
+
+def build_auto_account(
+    logged_by: str,
+    sender: str,
+    text: str,
+    payment_mode: PaymentMode | None,
+    member_display_name: str | None = None,
+) -> AccountRecord | None:
+    """Build a deterministic AccountRecord for a verified Indian bank/card/wallet DLT SMS."""
+    if payment_mode is None or payment_mode == PaymentMode.CASH:
+        return None
+    issuer = detect_bank_issuer(sender, text)
+    if issuer is None:
+        return None
+    bank_slug, bank_name = issuer
+    mode_slug = _MODE_SLUG_MAP.get(payment_mode, "bank")
+    dlt_core = extract_dlt_core(sender)
+
+    last4_match = _NUMERIC_LAST4_RE.search(text)
+    last4 = last4_match.group(1) if last4_match else ""
+
+    owner = logged_by.lower().strip() or "shared"
+    account_id = f"{owner}_{bank_slug}_{mode_slug}" + (f"_{last4}" if last4 else "")
+
+    lower_text = text.lower()
+    if payment_mode == PaymentMode.WALLET and "prepaid" in lower_text:
+        mode_label = "Prepaid"
+    elif bank_slug == "rwallet" and payment_mode == PaymentMode.WALLET:
+        mode_label = ""
+    else:
+        mode_label = _MODE_LABEL_MAP.get(payment_mode, "")
+
+    prefix = (member_display_name or "").strip()
+    parts = [p for p in [prefix, bank_name, mode_label] if p]
+    display_name = " ".join(parts)
+    if last4:
+        display_name = f"{display_name} ({last4})"
+
+    match_tokens: list[str] = [bank_slug]
+    if last4:
+        match_tokens.append(last4)
+    if "prepaid card" in lower_text:
+        match_tokens.append("prepaid card")
+    if "rwallet" in lower_text:
+        match_tokens.append("rwallet")
+
+    dlt_senders = [dlt_core] if len(dlt_core) >= 3 else []
+    return AccountRecord(
+        account_id=account_id,
+        display_name=display_name,
+        owner=owner,
+        payment_mode=payment_mode.value,
+        bank_or_issuer=bank_name,
+        last4=last4,
+        dlt_senders=dlt_senders,
+        match_tokens=match_tokens,
+        is_active=True,
+        priority_rank=25,
+    )
 
 
 def _detect_category(merchant: str, text: str, categories: list[CategoryRecord]) -> str:
@@ -160,16 +315,18 @@ def rank_accounts(
     """Deterministically score and rank accounts using sender, last4, mode, and O/0-normalized tokens."""
     norm_text = normalize_ocr_token(text)
     lower_text = text.lower()
-    norm_sender = sender.upper().strip()
-    sender_tail = norm_sender.split("-")[-1] if "-" in norm_sender else norm_sender
+    sender_core = extract_dlt_core(sender)
     last4_matches = {normalize_ocr_token(m.group(1)) for m in _LAST4_RE.finditer(text)}
     vehicle_matches = {normalize_ocr_token(m.group(1)) for m in _VEHICLE_RE.finditer(text)}
 
+    sms_issuer = detect_bank_issuer(sender, text)
     ranked: list[RankedAccountSuggestion] = []
     for acc in accounts:
         if not acc.is_active:
             continue
         score = 0.0
+        has_strong_identity_match = False
+
         if owner and acc.owner == owner:
             score += 15.0
         elif acc.owner == "shared":
@@ -184,15 +341,24 @@ def rank_accounts(
         }:
             score += 10.0
 
-        if sender_tail and any(
-            sender_tail in s.upper() or s.upper() in norm_sender for s in acc.dlt_senders if s
-        ):
-            score += 30.0
+        if sender_core and len(sender_core) >= 3:
+            acc_cores = [extract_dlt_core(s) for s in acc.dlt_senders if s]
+            if any(
+                c
+                and (
+                    c == sender_core
+                    or (len(c) >= 4 and len(sender_core) >= 4 and (c in sender_core or sender_core in c))
+                )
+                for c in acc_cores
+            ):
+                score += 30.0
+                has_strong_identity_match = True
 
         if acc.last4:
             norm_last4 = normalize_ocr_token(acc.last4)
             if norm_last4 in last4_matches or norm_last4 in norm_text:
                 score += 40.0
+                has_strong_identity_match = True
 
         for tok in acc.match_tokens:
             clean_tok = tok.lower().strip()
@@ -201,10 +367,20 @@ def rank_accounts(
             norm_tok = normalize_ocr_token(clean_tok)
             if norm_tok in vehicle_matches:
                 score += 45.0
+                has_strong_identity_match = True
             elif norm_tok and norm_tok in norm_text:
                 score += 18.0
+                if clean_tok not in {"upi", "credit card", "debit card", "wallet", "cash"}:
+                    has_strong_identity_match = True
             elif clean_tok in lower_text:
                 score += 15.0
+
+        # Prevent cross-bank false positives (e.g. RWallet SMS matching YES BANK Wallet
+        # or PNB UPI SMS matching HDFC UPI solely on owner + payment_mode).
+        if sms_issuer is not None and acc.bank_or_issuer and acc.bank_or_issuer.upper() != "CASH":
+            acc_issuer = detect_bank_issuer("", acc.bank_or_issuer)
+            if acc_issuer is not None and acc_issuer[0] != sms_issuer[0] and not has_strong_identity_match:
+                score -= 30.0
 
         # Priority tie-breaker (lower rank number = higher priority)
         score += max(0.0, (100 - acc.priority_rank) / 100.0)
@@ -295,7 +471,7 @@ def parse_tier1_sms(
     matched_account_id: str | None = None
     if payment_mode == PaymentMode.CASH:
         matched_account_id = bind_cash_account(logged_by, accounts)
-    elif ranked and ranked[0].score >= 35.0:
+    elif ranked and ranked[0].score >= 55.0:
         matched_account_id = ranked[0].account_id
 
     category = (

@@ -107,6 +107,20 @@ class GoogleSheetsRepository(BaseExpenseRepository):
                 return idx
         return None
 
+    def _account_to_row(self, a: AccountRecord) -> list[Any]:
+        return [
+            a.account_id,
+            a.display_name,
+            a.owner,
+            a.payment_mode,
+            a.bank_or_issuer,
+            a.last4,
+            ",".join(a.dlt_senders),
+            ",".join(a.match_tokens),
+            a.is_active,
+            a.priority_rank,
+        ]
+
     def get_accounts(self) -> list[AccountRecord]:
         now = time.monotonic()
         if self._accounts_cache and now < self._accounts_cache[0]:
@@ -133,6 +147,30 @@ class GoogleSheetsRepository(BaseExpenseRepository):
                 records.append(rec)
         self._accounts_cache = (now + self.cache_ttl_seconds, records)
         return records
+
+    def append_account(self, account: AccountRecord) -> AccountRecord:
+        added = self.append_accounts_batch([account])
+        if added:
+            return added[0]
+        for existing in self.get_accounts():
+            if existing.account_id == account.account_id:
+                return existing
+        return account
+
+    def append_accounts_batch(self, accounts: list[AccountRecord]) -> list[AccountRecord]:
+        if not accounts:
+            return []
+        existing_ids = {a.account_id for a in self.get_accounts()}
+        to_add: list[AccountRecord] = []
+        for acc in accounts:
+            if acc.account_id not in existing_ids:
+                to_add.append(acc)
+                existing_ids.add(acc.account_id)
+        if not to_add:
+            return []
+        self._append_rows("'06_Accounts'!A:J", [self._account_to_row(a) for a in to_add])
+        self._accounts_cache = None
+        return to_add
 
     def get_categories(self) -> list[CategoryRecord]:
         now = time.monotonic()
@@ -222,18 +260,23 @@ class GoogleSheetsRepository(BaseExpenseRepository):
         row_num = self._find_row_number_by_id("01_Raw_Events", event.raw_event_id)
         if row_num is None:
             raise KeyError(f"Raw event {event.raw_event_id} not found")
-        self._sheets.spreadsheets().values().batchUpdate(
-            spreadsheetId=self.spreadsheet_id,
-            body={
-                "valueInputOption": "USER_ENTERED",
-                "data": [
-                    {
-                        "range": f"'01_Raw_Events'!A{row_num}:M{row_num}",
-                        "values": [self._raw_to_row(event)],
-                    }
-                ],
-            },
-        ).execute()
+        self._exec_with_retry(
+            lambda: self._sheets.spreadsheets()
+            .values()
+            .batchUpdate(
+                spreadsheetId=self.spreadsheet_id,
+                body={
+                    "valueInputOption": "USER_ENTERED",
+                    "data": [
+                        {
+                            "range": f"'01_Raw_Events'!A{row_num}:M{row_num}",
+                            "values": [self._raw_to_row(event)],
+                        }
+                    ],
+                },
+            )
+            .execute()
+        )
 
     def list_raw_events(self) -> list[RawEventRecord]:
         return [self._row_to_raw(r) for r in self._get_rows("'01_Raw_Events'!A2:M") if r and r[0]]
@@ -383,18 +426,52 @@ class GoogleSheetsRepository(BaseExpenseRepository):
                     f"Stale updated_at_ist for {tx.tx_id}",
                     latest=current,
                 )
-        self._sheets.spreadsheets().values().batchUpdate(
-            spreadsheetId=self.spreadsheet_id,
-            body={
-                "valueInputOption": "USER_ENTERED",
-                "data": [
-                    {
-                        "range": f"'03_Staging_Reconciled'!A{row_num}:AB{row_num}",
-                        "values": [self._tx_to_row(tx)],
-                    }
-                ],
-            },
-        ).execute()
+        self._exec_with_retry(
+            lambda: self._sheets.spreadsheets()
+            .values()
+            .batchUpdate(
+                spreadsheetId=self.spreadsheet_id,
+                body={
+                    "valueInputOption": "USER_ENTERED",
+                    "data": [
+                        {
+                            "range": f"'03_Staging_Reconciled'!A{row_num}:AB{row_num}",
+                            "values": [self._tx_to_row(tx)],
+                        }
+                    ],
+                },
+            )
+            .execute()
+        )
+
+    def update_staged_transactions_batch(self, txs: list[StagedTransaction]) -> int:
+        if not txs:
+            return 0
+        col = self._get_rows("'03_Staging_Reconciled'!A2:A")
+        row_map = {str(r[0]): idx for idx, r in enumerate(col, start=2) if r and r[0]}
+        data: list[dict[str, Any]] = []
+        for tx in txs:
+            row_num = row_map.get(tx.tx_id)
+            if row_num is None:
+                continue
+            data.append(
+                {
+                    "range": f"'03_Staging_Reconciled'!A{row_num}:AB{row_num}",
+                    "values": [self._tx_to_row(tx)],
+                }
+            )
+        if not data:
+            return 0
+        self._exec_with_retry(
+            lambda: self._sheets.spreadsheets()
+            .values()
+            .batchUpdate(
+                spreadsheetId=self.spreadsheet_id,
+                body={"valueInputOption": "USER_ENTERED", "data": data},
+            )
+            .execute()
+        )
+        return len(data)
 
     def append_audit_log(self, entry: AuditLogEntry) -> None:
         self.append_audit_logs_batch([entry])

@@ -25,7 +25,8 @@ class MetadataSyncWorker(
         val dao = AppDatabase.get(applicationContext).metadataDao()
 
         return try {
-            val accResp = api.getAccounts(prefs.accountsEtag.ifBlank { null })
+            val accEtag = if (dao.getAccounts().isEmpty()) null else prefs.accountsEtag.ifBlank { null }
+            val accResp = api.getAccounts(accEtag)
             if (accResp.isSuccessful) {
                 accResp.headers()["ETag"]?.let { prefs.accountsEtag = it }
                 accResp.body()?.let { list ->
@@ -43,7 +44,8 @@ class MetadataSyncWorker(
                 }
             }
 
-            val catResp = api.getCategories(prefs.categoriesEtag.ifBlank { null })
+            val catEtag = if (dao.getCategories().isEmpty()) null else prefs.categoriesEtag.ifBlank { null }
+            val catResp = api.getCategories(catEtag)
             if (catResp.isSuccessful) {
                 catResp.headers()["ETag"]?.let { prefs.categoriesEtag = it }
                 catResp.body()?.let { list ->

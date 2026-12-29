@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.family.expensetracker.data.local.AppDatabase
+import com.family.expensetracker.data.local.CachedAccountEntity
 import com.family.expensetracker.data.local.PendingCaptureEntity
 import com.family.expensetracker.data.local.SecurePrefs
 import com.family.expensetracker.data.remote.ApiClientFactory
@@ -116,6 +117,25 @@ class MainActivity : ComponentActivity() {
                     val api = ApiClientFactory.create(context) ?: return
                     runCatching {
                         val (p, r, s) = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val accResp = api.getAccounts(null)
+                                if (accResp.isSuccessful) {
+                                    accResp.headers()["ETag"]?.let { prefs.accountsEtag = it }
+                                    accResp.body()?.let { list ->
+                                        db.metadataDao().upsertAccounts(
+                                            list.map {
+                                                CachedAccountEntity(
+                                                    accountId = it.accountId,
+                                                    displayName = it.displayName,
+                                                    owner = it.owner,
+                                                    paymentMode = it.paymentMode,
+                                                    priorityRank = it.priorityRank,
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                             Triple(api.getPending(), api.getRecent(), api.getSummary())
                         }
                         pendingItems = p

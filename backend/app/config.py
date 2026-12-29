@@ -39,15 +39,15 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 4
-    ota_latest_version_name: str = "1.1.2"
+    ota_latest_version_code: int = 5
+    ota_latest_version_name: str = "1.1.3"
     ota_download_url: str = (
-        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.2-test.1/app-release.apk"
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.3-test.1/app-release.apk"
     )
-    ota_sha256: str = "994e7a5616736f1c8c9be85d087b362602c09fd2ecce07553fa8b7795128ee4d"
+    ota_sha256: str = "0c0e721e3a835d6c49040f77f31e93af3d9d3f0f4671c12527e682c076dc07d4"
     ota_release_notes: str = (
-        "Single summary notification for backfill, full merchant/amount/SMS context in Account Picker, "
-        "batch ingest fixing Sheets 429 quota, and incoming credit filtering."
+        "Auto bank/card/wallet detection from Indian DLT SMS, live account refresh & inline "
+        "+ Add Bank/Card Account form, TRAI DLT header fix, and timestamp polish."
     )
 
     # Limits

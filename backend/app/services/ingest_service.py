@@ -7,6 +7,7 @@ import uuid
 
 from app.logging_utils import format_ist, get_logger, indian_fy, log_event, month_key
 from app.models.schemas import (
+    AccountRecord,
     AuditLogEntry,
     BatchIngestResponse,
     ExtractedExpenseItem,
@@ -28,6 +29,7 @@ from app.services.gemini_extractor import GeminiExtractorProtocol
 from app.services.reconciliation import compute_payload_sha256
 from app.services.tier1_parser import (
     bind_cash_account,
+    build_auto_account,
     is_incoming_credit_only,
     parse_tier1_sms,
     rank_accounts,
@@ -58,18 +60,21 @@ class IngestService:
         repo: BaseExpenseRepository,
         drive: BaseDriveRepository,
         gemini: GeminiExtractorProtocol | None = None,
+        members: dict[str, str] | None = None,
     ) -> None:
         self.repo = repo
         self.drive = drive
         self.gemini = gemini
+        self.members = members or {"p1": "Pratyush", "p2": "Utkarsh", "p3": "Dipashri"}
 
     def _prepare_single(
         self,
         request: IngestRequest,
         logged_by: str,
-        accounts,
+        accounts: list[AccountRecord],
         categories,
         batch_seen_hashes: set[str] | None = None,
+        new_accounts: list[AccountRecord] | None = None,
     ) -> tuple[
         RawEventRecord,
         list[StoredExtractedItem],
@@ -212,6 +217,21 @@ class IngestService:
                     fallback_timestamp_ist=now_str,
                 )
                 if t1 is not None:
+                    if t1.account_id is None and t1.payment_mode is not None:
+                        auto_acc = build_auto_account(
+                            logged_by=logged_by,
+                            sender=request.sender_or_origin,
+                            text=request.raw_text,
+                            payment_mode=t1.payment_mode,
+                            member_display_name=self.members.get(logged_by, logged_by),
+                        )
+                        if auto_acc is not None:
+                            if not any(a.account_id == auto_acc.account_id for a in accounts):
+                                accounts.append(auto_acc)
+                                if new_accounts is not None:
+                                    new_accounts.append(auto_acc)
+                            t1.account_id = auto_acc.account_id
+                            t1.confidence = 0.92
                     extracted_items = [t1]
                     parse_tier = "TIER1_DETERMINISTIC"
                 elif self.gemini is not None:
@@ -404,8 +424,9 @@ class IngestService:
         )
 
     def ingest(self, request: IngestRequest, logged_by: str) -> IngestResponse:
-        accounts = self.repo.get_accounts()
+        accounts = list(self.repo.get_accounts())
         categories = self.repo.get_categories()
+        new_accounts: list[AccountRecord] = []
         (
             raw_event,
             stored_items,
@@ -415,9 +436,17 @@ class IngestService:
             clarification_needed,
             clarification_reason,
             dedup_outcome,
-        ) = self._prepare_single(request, logged_by, accounts, categories)
+        ) = self._prepare_single(
+            request,
+            logged_by,
+            accounts,
+            categories,
+            new_accounts=new_accounts,
+        )
 
         # Single append per tab — zero redundant update_raw_event write!
+        if new_accounts:
+            self.repo.append_accounts_batch(new_accounts)
         self.repo.append_raw_event(raw_event)
         if stored_items:
             self.repo.append_extracted_items(stored_items)
@@ -466,9 +495,10 @@ class IngestService:
 
     def ingest_batch(self, items: list[IngestRequest], logged_by: str) -> BatchIngestResponse:
         """Process up to 50 items using ONE Sheets append call per tab to stay under 60 writes/min."""
-        accounts = self.repo.get_accounts()
+        accounts = list(self.repo.get_accounts())
         categories = self.repo.get_categories()
         seen_hashes: set[str] = set()
+        new_accounts: list[AccountRecord] = []
 
         all_raw: list[RawEventRecord] = []
         all_items: list[StoredExtractedItem] = []
@@ -492,7 +522,14 @@ class IngestService:
                 clarification_needed,
                 _reason,
                 dedup_outcome,
-            ) = self._prepare_single(req, logged_by, accounts, categories, seen_hashes)
+            ) = self._prepare_single(
+                req,
+                logged_by,
+                accounts,
+                categories,
+                seen_hashes,
+                new_accounts=new_accounts,
+            )
             all_raw.append(raw_event)
             all_items.extend(stored_items)
             all_staged.extend(staged_txs)
@@ -510,6 +547,8 @@ class IngestService:
                 if clarification_needed:
                     needs_review += 1
 
+        if new_accounts:
+            self.repo.append_accounts_batch(new_accounts)
         self.repo.append_raw_events_batch(all_raw)
         if all_items:
             self.repo.append_extracted_items(all_items)

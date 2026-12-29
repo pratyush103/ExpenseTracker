@@ -13,6 +13,15 @@ data class AccountDto(
 )
 
 @Serializable
+data class CreateAccountRequestDto(
+    @SerialName("display_name") val displayName: String,
+    val owner: String,
+    @SerialName("payment_mode") val paymentMode: String,
+    @SerialName("bank_or_issuer") val bankOrIssuer: String = "",
+    val last4: String = "",
+)
+
+@Serializable
 data class CategoryDto(
     @SerialName("category_id") val categoryId: String,
     @SerialName("category_name") val categoryName: String,

@@ -30,6 +30,9 @@ interface ExpenseApiService {
         @Header("If-None-Match") ifNoneMatch: String? = null,
     ): Response<List<AccountDto>>
 
+    @POST("api/accounts")
+    suspend fun createAccount(@Body request: CreateAccountRequestDto): AccountDto
+
     @GET("api/categories")
     suspend fun getCategories(
         @Header("If-None-Match") ifNoneMatch: String? = null,

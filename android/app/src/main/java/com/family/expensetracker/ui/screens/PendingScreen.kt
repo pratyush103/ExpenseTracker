@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import com.family.expensetracker.formatDisplayDateTime
 import com.family.expensetracker.data.remote.StagedTransactionDto
 import com.family.expensetracker.ui.components.formatInr
 import com.family.expensetracker.ui.theme.LocalFinancialColors
@@ -191,7 +192,7 @@ fun PendingScreen(
                         Spacer(Modifier.height(8.dp))
                         Text(item.merchantCanonical, style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "${item.category} • ${item.txDatetimeIst.take(16)}",
+                            text = "${item.category} • ${formatDisplayDateTime(item.txDatetimeIst)}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

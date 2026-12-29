@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,7 @@ import com.family.expensetracker.data.local.AppDatabase
 import com.family.expensetracker.data.local.CachedAccountEntity
 import com.family.expensetracker.data.local.SecurePrefs
 import com.family.expensetracker.data.remote.ApiClientFactory
+import com.family.expensetracker.data.remote.CreateAccountRequestDto
 import com.family.expensetracker.data.remote.ExpensePatchDto
 import com.family.expensetracker.data.remote.StagedTransactionDto
 import com.family.expensetracker.notification.ClarificationNotifier
@@ -50,8 +52,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
+ * Strips trailing ":ss" from IST timestamps without slicing single-digit hours
+ * (e.g. "2026-06-25 8:33:04" -> "2026-06-25 8:33").
+ */
+fun formatDisplayDateTime(ts: String): String {
+    val clean = ts.trim()
+    return if (clean.count { it == ':' } >= 2) clean.substringBeforeLast(':') else clean
+}
+
+/**
  * Translucent clarification modal showing full transaction context (merchant, date/time, original SMS)
- * immediately from Intent extras while refreshing live transaction state from the API.
+ * immediately from Intent extras while refreshing live transaction & account lists from the API.
  */
 class AccountPickerActivity : ComponentActivity() {
 
@@ -87,6 +98,13 @@ class AccountPickerActivity : ComponentActivity() {
                 var isLoading by remember { mutableStateOf(true) }
                 var errorText by remember { mutableStateOf("") }
 
+                // Inline "+ Add Bank / Card Account" form state
+                var showAddAccount by remember { mutableStateOf(false) }
+                var newAccName by remember { mutableStateOf("") }
+                var newAccMode by remember { mutableStateOf(extraPaymentMode.ifBlank { "UPI" }) }
+                var newAccLast4 by remember { mutableStateOf("") }
+                var isSavingAccount by remember { mutableStateOf(false) }
+
                 suspend fun loadTx() {
                     isLoading = true
                     errorText = ""
@@ -96,6 +114,31 @@ class AccountPickerActivity : ComponentActivity() {
                         val api = ApiClientFactory.create(applicationContext)
                         if (api == null) {
                             errorText = "API URL or token not configured in Settings."
+                            return@withContext
+                        }
+                        // Always refresh live accounts so Room upgrades / stale ETags never leave only Cash.
+                        runCatching {
+                            val accResp = api.getAccounts(null)
+                            if (accResp.isSuccessful) {
+                                accResp.headers()["ETag"]?.let { prefs.accountsEtag = it }
+                                accResp.body()?.let { list ->
+                                    if (list.isNotEmpty()) {
+                                        val mapped = list.map {
+                                            CachedAccountEntity(
+                                                accountId = it.accountId,
+                                                displayName = it.displayName,
+                                                owner = it.owner,
+                                                paymentMode = it.paymentMode,
+                                                priorityRank = it.priorityRank,
+                                            )
+                                        }
+                                        db.metadataDao().upsertAccounts(mapped)
+                                        accounts = mapped.sortedBy { it.priorityRank }
+                                    }
+                                }
+                            }
+                        }
+                        if (txId.isBlank()) {
                             return@withContext
                         }
                         runCatching {
@@ -149,7 +192,7 @@ class AccountPickerActivity : ComponentActivity() {
                                     Column(modifier = Modifier.padding(12.dp)) {
                                         if (dateTimeDisplay.isNotBlank()) {
                                             Text(
-                                                text = "${dateTimeDisplay.take(16)} • ${category.substringBefore(" /")}",
+                                                text = "${formatDisplayDateTime(dateTimeDisplay)} • ${category.substringBefore(" /")}",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = MaterialTheme.colorScheme.primary,
                                             )
@@ -212,9 +255,115 @@ class AccountPickerActivity : ComponentActivity() {
                                 }
                             }
 
+                            TextButton(
+                                onClick = { showAddAccount = !showAddAccount },
+                                modifier = Modifier.align(Alignment.Start),
+                            ) {
+                                Text(
+                                    if (showAddAccount) "Hide Add Account Form" else "+ Add Bank / Card Account"
+                                )
+                            }
+
+                            if (showAddAccount) {
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = newAccName,
+                                            onValueChange = { newAccName = it },
+                                            label = { Text("Account Name (e.g. YES BANK Prepaid)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Text("Payment Mode", style = MaterialTheme.typography.labelMedium)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(
+                                                "UPI" to "UPI",
+                                                "CREDIT_CARD" to "Credit Card",
+                                                "DEBIT_CARD" to "Debit Card",
+                                                "WALLET" to "Wallet",
+                                                "NETBANKING" to "Bank",
+                                                "FASTAG" to "FASTag",
+                                                "CASH" to "Cash",
+                                            ).forEach { (mode, label) ->
+                                                FilterChip(
+                                                    selected = newAccMode == mode,
+                                                    onClick = { newAccMode = mode },
+                                                    label = { Text(label) },
+                                                )
+                                            }
+                                        }
+                                        OutlinedTextField(
+                                            value = newAccLast4,
+                                            onValueChange = { input ->
+                                                newAccLast4 = input.filter { it.isLetterOrDigit() }.take(4)
+                                            },
+                                            label = { Text("Last 4 digits (optional)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Button(
+                                            enabled = !isSavingAccount && newAccName.isNotBlank(),
+                                            onClick = {
+                                                scope.launch {
+                                                    isSavingAccount = true
+                                                    errorText = ""
+                                                    val res = runCatching {
+                                                        withContext(Dispatchers.IO) {
+                                                            val api = ApiClientFactory.create(applicationContext)
+                                                                ?: error("API not configured")
+                                                            val created = api.createAccount(
+                                                                CreateAccountRequestDto(
+                                                                    displayName = newAccName.trim(),
+                                                                    owner = payer,
+                                                                    paymentMode = newAccMode,
+                                                                    bankOrIssuer = newAccName.trim().substringBefore(" "),
+                                                                    last4 = newAccLast4.trim(),
+                                                                )
+                                                            )
+                                                            val entity = CachedAccountEntity(
+                                                                accountId = created.accountId,
+                                                                displayName = created.displayName,
+                                                                owner = created.owner,
+                                                                paymentMode = created.paymentMode,
+                                                                priorityRank = created.priorityRank,
+                                                            )
+                                                            val db = AppDatabase.get(applicationContext)
+                                                            db.metadataDao().upsertAccounts(listOf(entity))
+                                                            entity to db.metadataDao().getAccounts()
+                                                        }
+                                                    }
+                                                    res.onSuccess { (entity, allAccounts) ->
+                                                        accounts = allAccounts
+                                                        selectedAccountId = entity.accountId
+                                                        selectedMode = entity.paymentMode
+                                                        newAccName = ""
+                                                        newAccLast4 = ""
+                                                        showAddAccount = false
+                                                    }.onFailure { err ->
+                                                        errorText = "Could not create account: ${err.message}"
+                                                    }
+                                                    isSavingAccount = false
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(if (isSavingAccount) "Saving…" else "Save Account")
+                                        }
+                                    }
+                                }
+                            }
+
                             if (isLoading) {
                                 Text(
-                                    text = "Loading live transaction details…",
+                                    text = "Loading live transaction & accounts…",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

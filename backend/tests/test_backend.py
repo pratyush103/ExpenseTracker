@@ -16,6 +16,7 @@ from app.models.schemas import (
     RawEventRecord,
     RawEventStatus,
     SourceChannel,
+    StagedTransaction,
     TxStatus,
     TxType,
 )
@@ -23,6 +24,7 @@ from app.repositories import LockHeldError
 from app.repositories.drive_repo import NoopDriveRepository
 from app.repositories.memory_repo import InMemoryExpenseRepository
 from app.services.gemini_extractor import ExtractionOutcome
+from app.services.tier1_parser import extract_dlt_core
 
 
 class FakeGeminiExtractor:
@@ -409,8 +411,8 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 4
-    assert data["version_name"] == "1.1.2"
+    assert data["version_code"] == 5
+    assert data["version_name"] == "1.1.3"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
 
@@ -471,3 +473,172 @@ def test_batch_ingest_previews_credit_skip_and_indian_sms_merchants():
     assert all(p["raw_text_snippet"] for p in data["previews"])
     # Check wallet category auto-classification
     assert any(p["category"] == "Transport / Cab / Toll / Metro" and p["payment_mode"] == "WALLET" for p in data["previews"])
+    # Auto bank detection should register YES BANK Prepaid, Indian Railways RWallet, and PNB UPI (0017)
+    assert data["clarification_needed_count"] == 0
+    accounts = client.get("/api/accounts", headers={"Authorization": "Bearer tok-p1"}).json()
+    acc_ids = {a["account_id"] for a in accounts}
+    assert "p1_yesbank_wallet" in acc_ids
+    assert "p1_rwallet_wallet" in acc_ids
+    assert "p1_pnb_upi_0017" in acc_ids
+
+
+def test_dlt_core_extraction_and_create_account_endpoint():
+    assert extract_dlt_core("VA-YESBNK-S") == "YESBNK"
+    assert extract_dlt_core("JX-IRSMSa-S") == "IRSMSA"
+    assert extract_dlt_core("VA-PNBSMS-S") == "PNBSMS"
+    assert extract_dlt_core("VM-IDFCFB") == "IDFCFB"
+    assert extract_dlt_core("AD-HDFCBK-T") == "HDFCBK"
+
+    client, _, _ = _make_client()
+    create_resp = client.post(
+        "/api/accounts",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "display_name": "Pratyush Axis Credit Card",
+            "owner": "p1",
+            "payment_mode": "CREDIT_CARD",
+            "bank_or_issuer": "Axis Bank",
+            "last4": "4321",
+        },
+    )
+    assert create_resp.status_code == 201
+    created = create_resp.json()
+    assert created["last4"] == "4321"
+    assert created["payment_mode"] == "CREDIT_CARD"
+    all_acc = client.get("/api/accounts", headers={"Authorization": "Bearer tok-p1"}).json()
+    assert any(a["account_id"] == created["account_id"] for a in all_acc)
+
+
+def test_reparse_pending_cleans_sms_and_keeps_thermal_bill_pending():
+    client, repo, _ = _make_client()
+
+    # Legacy pending debit SMS (missing account_id, old merchant label)
+    repo.append_raw_event(
+        RawEventRecord(
+            raw_event_id="raw-yes-1",
+            received_at_ist="2026-06-25 08:33:04",
+            source_channel=SourceChannel.SMS,
+            logged_by="p1",
+            payload_sha256="hash-yes-1",
+            sender_or_origin="VA-YESBNK-S",
+            raw_text="INR 12 debited from your YES BANK prepaid card on BEST YPP COLLECTION ACCOUNT Bal: INR 90.0.",
+            status=RawEventStatus.PARSED,
+        )
+    )
+    repo.append_staged_transaction(
+        StagedTransaction(
+            tx_id="tx-yes-1",
+            tx_datetime_ist="2026-06-25 8:33:04",
+            indian_fy="FY2026-27",
+            month_key="2026-06",
+            merchant_canonical="VA-YESBNK-S",
+            category="Misc / Uncategorized",
+            amount_subtotal=12.0,
+            amount_gross=12.0,
+            amount_net=12.0,
+            tx_type=TxType.EXPENSE,
+            payment_mode=PaymentMode.WALLET,
+            account_id=None,
+            payer="p1",
+            logged_by="p1",
+            status=TxStatus.PENDING_CLARIFICATION,
+            clarification_reason="MISSING_PAYMENT_ACCOUNT",
+            merged_raw_event_ids=["raw-yes-1"],
+            notes="Tier-1 SMS (VA-YESBNK-S)",
+            updated_at_ist="2026-06-25 08:33:04",
+        )
+    )
+
+    # Legacy incoming credit SMS that was mistakenly queued as pending
+    repo.append_raw_event(
+        RawEventRecord(
+            raw_event_id="raw-cred-1",
+            received_at_ist="2026-05-18 20:58:50",
+            source_channel=SourceChannel.SMS,
+            logged_by="p1",
+            payload_sha256="hash-cred-1",
+            sender_or_origin="VA-PNBSMS-S",
+            raw_text="A/c X0017 credited for INR 700.00 on 18-05-26 20:58:26 by UTKARSH thru UPI.AvlBal INR 907.58.-PNB",
+            status=RawEventStatus.PARSED,
+        )
+    )
+    repo.append_staged_transaction(
+        StagedTransaction(
+            tx_id="tx-cred-1",
+            tx_datetime_ist="2026-05-18 20:58:50",
+            indian_fy="FY2026-27",
+            month_key="2026-05",
+            merchant_canonical="VA-PNBSMS-S",
+            category="Misc / Uncategorized",
+            amount_subtotal=700.0,
+            amount_gross=700.0,
+            amount_net=700.0,
+            tx_type=TxType.EXPENSE,
+            payment_mode=PaymentMode.UPI,
+            account_id=None,
+            payer="p1",
+            logged_by="p1",
+            status=TxStatus.PENDING_CLARIFICATION,
+            clarification_reason="MISSING_PAYMENT_ACCOUNT",
+            merged_raw_event_ids=["raw-cred-1"],
+            updated_at_ist="2026-05-18 20:58:50",
+        )
+    )
+
+    # Thermal bill receipt (SHARE_IMAGE) -> must remain PENDING_CLARIFICATION untouched
+    repo.append_raw_event(
+        RawEventRecord(
+            raw_event_id="raw-img-1",
+            received_at_ist="2026-12-27 20:56:00",
+            source_channel=SourceChannel.SHARE_IMAGE,
+            logged_by="p1",
+            payload_sha256="hash-img-1",
+            status=RawEventStatus.PARSED,
+        )
+    )
+    repo.append_staged_transaction(
+        StagedTransaction(
+            tx_id="tx-img-1",
+            tx_datetime_ist="2026-12-27 20:56:00",
+            indian_fy="FY2026-27",
+            month_key="2026-12",
+            merchant_canonical="Royal China VT",
+            category="Dining & Food",
+            amount_subtotal=1720.0,
+            tax_amount=95.0,
+            amount_gross=1987.0,
+            amount_net=1987.0,
+            tx_type=TxType.EXPENSE,
+            payment_mode=None,
+            account_id=None,
+            payer="p1",
+            logged_by="p1",
+            status=TxStatus.PENDING_CLARIFICATION,
+            clarification_reason="MISSING_PAYMENT_ACCOUNT",
+            merged_raw_event_ids=["raw-img-1"],
+            updated_at_ist="2026-12-27 20:56:00",
+        )
+    )
+
+    resp = client.post("/api/expenses/reparse-pending", headers={"Authorization": "Bearer tok-p1"})
+    assert resp.status_code == 200
+    stats = resp.json()
+    assert stats["scanned"] == 2
+    assert stats["confirmed"] == 1
+    assert stats["dismissed_credits"] == 1
+    assert "p1_yesbank_wallet" in stats["accounts_created"]
+
+    yes_tx = repo.get_staged_transaction("tx-yes-1")
+    assert yes_tx is not None
+    assert yes_tx.status == TxStatus.CONFIRMED
+    assert yes_tx.account_id == "p1_yesbank_wallet"
+    assert yes_tx.merchant_canonical == "BEST YPP COLLECTION ACCOUNT"
+
+    cred_tx = repo.get_staged_transaction("tx-cred-1")
+    assert cred_tx is not None
+    assert cred_tx.status == TxStatus.MERGED_AUTO
+    assert cred_tx.include_in_spend is False
+
+    img_tx = repo.get_staged_transaction("tx-img-1")
+    assert img_tx is not None
+    assert img_tx.status == TxStatus.PENDING_CLARIFICATION

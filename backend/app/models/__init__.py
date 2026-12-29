@@ -290,3 +290,21 @@ class OtaVersionResponse(BaseModel):
     download_url: str
     sha256: str
     release_notes: str
+
+
+class CreateAccountRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=80)
+    owner: str = "p1"  # "p1" | "p2" | "p3" | "shared"
+    payment_mode: PaymentMode
+    bank_or_issuer: str = ""
+    last4: str = ""
+    dlt_senders: list[str] = Field(default_factory=list)
+    match_tokens: list[str] = Field(default_factory=list)
+
+
+class ReparsePendingResponse(BaseModel):
+    scanned: int
+    confirmed: int
+    updated_still_pending: int
+    dismissed_credits: int
+    accounts_created: list[str] = Field(default_factory=list)
