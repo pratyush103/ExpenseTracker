@@ -67,6 +67,16 @@
             android:theme="@style/Theme.ExpenseTracker.Translucent"
             android:windowSoftInputMode="adjustResize" />
 
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- Privacy-gated DLT SMS receiver (zero persistent background socket) -->
         <receiver
             android:name=".capture.SmsExpenseReceiver"

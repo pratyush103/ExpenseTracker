@@ -327,6 +327,15 @@ class RecategorizeResponse(BaseModel):
     est_cost_usd: float = 0.0
 
 
+class UploadLinkedTransaction(BaseModel):
+    tx_id: str
+    merchant_canonical: str
+    amount_net: float
+    category: str
+    status: TxStatus
+    tx_datetime_ist: str = ""
+
+
 class UploadHistoryItem(BaseModel):
     raw_event_id: str
     received_at_ist: str
@@ -343,6 +352,10 @@ class UploadHistoryItem(BaseModel):
     amount_net: float | None = None
     category: str | None = None
     tx_status: TxStatus | None = None
+    tx_ids: list[str] = Field(default_factory=list)
+    tx_count: int = 0
+    total_amount_net: float | None = None
+    linked_transactions: list[UploadLinkedTransaction] = Field(default_factory=list)
 
 
 class AppConfigResponse(BaseModel):

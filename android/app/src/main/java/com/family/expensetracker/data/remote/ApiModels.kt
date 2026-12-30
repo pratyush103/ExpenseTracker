@@ -180,6 +180,16 @@ data class OtaVersionDto(
 )
 
 @Serializable
+data class UploadLinkedTxDto(
+    @SerialName("tx_id") val txId: String,
+    @SerialName("merchant_canonical") val merchantCanonical: String,
+    @SerialName("amount_net") val amountNet: Double,
+    val category: String,
+    val status: String,
+    @SerialName("tx_datetime_ist") val txDatetimeIst: String = "",
+)
+
+@Serializable
 data class UploadHistoryItemDto(
     @SerialName("raw_event_id") val rawEventId: String,
     @SerialName("received_at_ist") val receivedAtIst: String,
@@ -196,6 +206,10 @@ data class UploadHistoryItemDto(
     @SerialName("amount_net") val amountNet: Double? = null,
     val category: String? = null,
     @SerialName("tx_status") val txStatus: String? = null,
+    @SerialName("tx_ids") val txIds: List<String> = emptyList(),
+    @SerialName("tx_count") val txCount: Int = 0,
+    @SerialName("total_amount_net") val totalAmountNet: Double? = null,
+    @SerialName("linked_transactions") val linkedTransactions: List<UploadLinkedTxDto> = emptyList(),
 )
 
 @Serializable

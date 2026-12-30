@@ -184,7 +184,11 @@ def reconcile_batch(
             if dt_b is None:
                 continue
 
-            # Tier-2 multi-ticket guard
+            # Tier-2 multi-receipt / multi-ticket guard: distinct items extracted from the
+            # same uploaded photo/PDF or sharing an order ID with distinct ticket numbers must
+            # NEVER be merged or flagged as possible duplicates.
+            if set(a.merged_raw_event_ids) & set(b.merged_raw_event_ids):
+                continue
             if is_multi_ticket_distinct(a, b):
                 continue
 

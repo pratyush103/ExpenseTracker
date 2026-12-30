@@ -32,6 +32,7 @@ object ClarificationNotifier {
     const val EXTRA_CATEGORY = "extra_category"
     const val EXTRA_ACCOUNT_ID = "extra_account_id"
     const val EXTRA_PAYMENT_MODE = "extra_payment_mode"
+    const val EXTRA_DRIVE_URL = "extra_drive_url"
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
 
     fun ensureChannel(context: Context) {

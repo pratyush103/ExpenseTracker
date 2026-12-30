@@ -42,8 +42,16 @@ def create_app(
             repo = InMemoryExpenseRepository()
 
     if drive is None:
-        if cfg.storage_backend == "sheets" and cfg.drive_folder_id:
-            drive = GoogleDriveRepository(folder_id=cfg.drive_folder_id)
+        if cfg.storage_backend == "sheets" and (cfg.drive_folder_id or cfg.receipts_gcs_bucket):
+            drive = GoogleDriveRepository(
+                folder_id=cfg.drive_folder_id,
+                webhook_url=cfg.drive_webhook_url,
+                webhook_secret=cfg.drive_webhook_secret,
+                oauth_refresh_token=cfg.drive_oauth_refresh_token,
+                oauth_client_id=cfg.drive_oauth_client_id,
+                oauth_client_secret=cfg.drive_oauth_client_secret,
+                gcs_bucket=cfg.receipts_gcs_bucket,
+            )
         else:
             drive = NoopDriveRepository()
 

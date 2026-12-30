@@ -19,6 +19,13 @@ class Settings(BaseSettings):
     gcp_region: str = "asia-south1"
     spreadsheet_id: str = ""
     drive_folder_id: str = ""
+    # Personal Drive persistence options (used when SA hits 0 GB consumer Gmail quota):
+    drive_webhook_url: str = ""
+    drive_webhook_secret: str = ""
+    drive_oauth_refresh_token: str = ""
+    drive_oauth_client_id: str = ""
+    drive_oauth_client_secret: str = ""
+    receipts_gcs_bucket: str = ""
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
@@ -40,18 +47,18 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 13
-    ota_latest_version_name: str = "1.2.1"
+    ota_latest_version_code: int = 14
+    ota_latest_version_name: str = "1.2.2"
     ota_download_url: str = (
-        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.2.1-test.1/app-release.apk"
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.2.2-test.1/app-release.apk"
     )
-    ota_sha256: str = "1a6f3c7bcd53d2bd17b8ae1b9bfa1de0af3bc123475f4465d649aab62c586bc5"
+    ota_sha256: str = "62c4b2e33f9aa166763355cb68ba0c88dce5e237ec1dbcd33cb87ca68863e2d7"
     ota_release_notes: str = (
-        "Centered 'Ignore All Like This' button text, fixed Cancel & Ignore triggering full "
-        "skeleton loaders (optimistic in-place ignore + silent refresh), styled SMS preview card "
-        "with sender pills and fraud-disclaimer stripping, added Search bar in Recent Transactions, "
-        "added Upload History tab for past bills/PDFs, fixed Google Sheets formula shifting, and "
-        "added Sheet URL auto-fill guard in Settings."
+        "Added '+' FAB menu (Cash Expense or Add Receipt via Files/Gallery or Camera), "
+        "View Document button on both Uploads & Transaction cards, multi-receipt single-image "
+        "extraction & reconciliation guard, Drive webhook/GCS persistence support, Date Range "
+        "Picker next to FY/Month chips, Back button returns from Settings, and collapsible "
+        "Backend Connection fields with ticks + Edit Credentials/Open Sheet side-by-side."
     )
 
     # Limits

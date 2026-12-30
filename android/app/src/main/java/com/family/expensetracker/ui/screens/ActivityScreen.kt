@@ -27,11 +27,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,12 +44,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +63,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.family.expensetracker.capture.SmsBackfillScanner
 import com.family.expensetracker.data.remote.StagedTransactionDto
 import com.family.expensetracker.data.remote.SummaryDto
 import com.family.expensetracker.ui.components.CategoryDonutCard
@@ -168,7 +178,7 @@ private fun SkeletonTransactionCard(alpha: Float) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ActivityScreen(
     summary: SummaryDto?,
@@ -176,6 +186,9 @@ fun ActivityScreen(
     accountLabels: Map<String, String> = emptyMap(),
     summaryScope: String = "fy",
     onScopeChange: (String) -> Unit = {},
+    customStartDate: String? = null,
+    customEndDate: String? = null,
+    onCustomRangeChange: (startIso: String, endIso: String) -> Unit = { _, _ -> },
     selectedCategory: String? = null,
     onCategorySelect: (String?) -> Unit = {},
     sortBy: String = "date",
@@ -192,6 +205,17 @@ fun ActivityScreen(
 ) {
     val finColors = LocalFinancialColors.current
     val listState = rememberLazyListState()
+    var showRangePicker by remember { mutableStateOf(false) }
+    val shortDateFmt = remember { DateTimeFormatter.ofPattern("dd MMM", Locale.US) }
+    val rangeChipLabel = remember(summaryScope, customStartDate, customEndDate) {
+        if (summaryScope == "custom" && !customStartDate.isNullOrBlank() && !customEndDate.isNullOrBlank()) {
+            val s = runCatching { LocalDate.parse(customStartDate).format(shortDateFmt) }.getOrDefault(customStartDate)
+            val e = runCatching { LocalDate.parse(customEndDate).format(shortDateFmt) }.getOrDefault(customEndDate)
+            "$s – $e"
+        } else {
+            "Date Range"
+        }
+    }
     val pulseTransition = rememberInfiniteTransition(label = "skeleton_pulse")
     val skeletonAlpha by pulseTransition.animateFloat(
         initialValue = 0.35f,
@@ -245,7 +269,7 @@ fun ActivityScreen(
     ) {
         item {
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = summaryScope == "fy",
                     onClick = { onScopeChange("fy") },
@@ -255,6 +279,18 @@ fun ActivityScreen(
                     selected = summaryScope == "month",
                     onClick = { onScopeChange("month") },
                     label = { Text("This Month") },
+                )
+                FilterChip(
+                    selected = summaryScope == "custom",
+                    onClick = { showRangePicker = true },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.DateRange,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    label = { Text(rangeChipLabel) },
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -534,12 +570,26 @@ fun ActivityScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = tx.merchantCanonical,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = tx.merchantCanonical,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (tx.driveFileUrl.isNotBlank()) {
+                                    Icon(
+                                        imageVector = Icons.Default.AttachFile,
+                                        contentDescription = "Has uploaded document",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
                             Text(
                                 text = buildString {
                                     if (dateLabel.isNotBlank()) append("$dateLabel • ")
@@ -616,5 +666,61 @@ fun ActivityScreen(
         }
 
         item { Spacer(Modifier.height(88.dp)) }
+    }
+
+    if (showRangePicker) {
+        val today = remember { LocalDate.now(IST_ZONE) }
+        val todayMillis = remember { SmsBackfillScanner.localDateToUtcPickerMillis(today) }
+        val initialStart = remember(customStartDate) {
+            customStartDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                ?.let { SmsBackfillScanner.localDateToUtcPickerMillis(it) }
+                ?: SmsBackfillScanner.localDateToUtcPickerMillis(today.minusDays(30))
+        }
+        val initialEnd = remember(customEndDate) {
+            customEndDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                ?.let { SmsBackfillScanner.localDateToUtcPickerMillis(it) }
+                ?: todayMillis
+        }
+        val rangeState = rememberDateRangePickerState(
+            initialSelectedStartDateMillis = initialStart,
+            initialSelectedEndDateMillis = initialEnd,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    return utcTimeMillis <= todayMillis
+                }
+            },
+        )
+        DatePickerDialog(
+            onDismissRequest = { showRangePicker = false },
+            confirmButton = {
+                TextButton(
+                    enabled = rangeState.selectedStartDateMillis != null && rangeState.selectedEndDateMillis != null,
+                    onClick = {
+                        val sMillis = rangeState.selectedStartDateMillis
+                        val eMillis = rangeState.selectedEndDateMillis
+                        if (sMillis != null && eMillis != null) {
+                            val startIso = SmsBackfillScanner.utcPickerMillisToLocalDate(sMillis).toString()
+                            val endIso = SmsBackfillScanner.utcPickerMillisToLocalDate(eMillis).toString()
+                            onCustomRangeChange(startIso, endIso)
+                        }
+                        showRangePicker = false
+                    },
+                ) { Text("Apply") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRangePicker = false }) { Text("Cancel") }
+            },
+        ) {
+            DateRangePicker(
+                state = rangeState,
+                title = {
+                    Text(
+                        text = "Select Date Range",
+                        modifier = Modifier.padding(start = 24.dp, top = 16.dp),
+                    )
+                },
+                modifier = Modifier.height(500.dp),
+            )
+        }
     }
 }

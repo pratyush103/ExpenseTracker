@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -216,16 +217,22 @@ fun UploadsScreen(
                     "SHARE_IMAGE" -> Icons.Default.Image
                     else -> Icons.Default.Description
                 }
-                val title = upload.merchantCanonical?.takeIf { it.isNotBlank() }
-                    ?: upload.fileName.takeIf { it.isNotBlank() }
-                    ?: upload.rawText.trim().take(48).takeIf { it.isNotBlank() }
-                    ?: "${channelLabel(upload.sourceChannel)} Upload"
+                val linkedList = upload.linkedTransactions
+                val isMultiTx = linkedList.size > 1
+                val displayTotal = upload.totalAmountNet ?: upload.amountNet
+                val title = when {
+                    isMultiTx -> "${upload.merchantCanonical ?: channelLabel(upload.sourceChannel)} (${linkedList.size} items)"
+                    !upload.merchantCanonical.isNullOrBlank() -> upload.merchantCanonical
+                    upload.fileName.isNotBlank() -> upload.fileName
+                    upload.rawText.trim().isNotBlank() -> upload.rawText.trim().take(48)
+                    else -> "${channelLabel(upload.sourceChannel)} Upload"
+                }
 
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
-                            if (!upload.txId.isNullOrBlank()) {
+                            if (!isMultiTx && !upload.txId.isNullOrBlank()) {
                                 Modifier.clickable { onOpenTransaction(upload.txId) }
                             } else {
                                 Modifier
@@ -271,12 +278,45 @@ fun UploadsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (upload.amountNet != null) {
+                            if (displayTotal != null) {
                                 Text(
-                                    text = formatInr(upload.amountNet),
+                                    text = formatInr(displayTotal),
                                     style = TabularAmountStyle,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
+                            }
+                        }
+
+                        if (isMultiTx) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                linkedList.forEach { linked ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onOpenTransaction(linked.txId) }
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "• ${linked.merchantCanonical}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                        )
+                                        Text(
+                                            text = formatInr(linked.amountNet),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -337,7 +377,7 @@ fun UploadsScreen(
                                         modifier = Modifier.size(14.dp),
                                     )
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Open File", style = MaterialTheme.typography.labelMedium)
+                                    Text("View Document", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }

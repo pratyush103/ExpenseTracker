@@ -47,6 +47,8 @@ interface ExpenseApiService {
         @Query("offset") offset: Int = 0,
         @Query("fy") fy: String? = null,
         @Query("month") month: String? = null,
+        @Query("start_date") startDate: String? = null,
+        @Query("end_date") endDate: String? = null,
         @Query("category") category: String? = null,
         @Query("q") q: String? = null,
         @Query("sort_by") sortBy: String = "date",
@@ -57,6 +59,11 @@ interface ExpenseApiService {
     suspend fun getUploads(
         @Query("limit") limit: Int = 100,
     ): List<UploadHistoryItemDto>
+
+    @GET("api/expenses/uploads/{rawEventId}/file")
+    suspend fun downloadUploadFile(
+        @Path("rawEventId") rawEventId: String,
+    ): Response<ResponseBody>
 
     @GET("api/config")
     suspend fun getConfig(): AppConfigDto
@@ -74,6 +81,8 @@ interface ExpenseApiService {
     suspend fun getSummary(
         @Query("month") month: String? = null,
         @Query("fy") fy: String? = null,
+        @Query("start_date") startDate: String? = null,
+        @Query("end_date") endDate: String? = null,
     ): SummaryDto
 
     @GET("api/ota/version")

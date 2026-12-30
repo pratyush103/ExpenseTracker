@@ -473,6 +473,8 @@ class IngestService:
                 reason = ""
 
             notes_with_preview = item.notes
+            if item.ticket_or_ref_nos and item.ticket_or_ref_nos not in notes_with_preview:
+                notes_with_preview = f"{notes_with_preview} | Ref: {item.ticket_or_ref_nos}".strip(" |")
             if text_preview and request.source_channel == SourceChannel.SMS and text_preview not in notes_with_preview:
                 notes_with_preview = f"{notes_with_preview} | {text_preview}".strip(" |")
 

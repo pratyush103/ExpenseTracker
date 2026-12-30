@@ -19,6 +19,8 @@ def get_summary(
     request: Request,
     month: str | None = Query(default=None, description="YYYY-MM; omit for current month"),
     fy: str | None = Query(default=None, description="Indian FY e.g. FY2026-27"),
+    start_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     _member: str = Depends(get_current_member),
     settings: Settings = Depends(get_settings),
 ) -> SummaryResponse:
@@ -27,8 +29,9 @@ def get_summary(
     all_txs = repo.list_staged_transactions()
 
     now = now_ist()
+    use_custom_range = bool(start_date or end_date)
     target_fy = fy or indian_fy(now)
-    target_month = month if month else (None if fy else month_key(now))
+    target_month = None if use_custom_range else (month if month else (None if fy else month_key(now)))
 
     pending_count = sum(
         1
@@ -46,8 +49,15 @@ def get_summary(
         for tx in all_txs
         if tx.status == TxStatus.CONFIRMED
         and tx.include_in_spend
-        and (tx.indian_fy == target_fy if fy else True)
-        and (tx.month_key == target_month if target_month else True)
+        and (
+            (tx.tx_datetime_ist[:10] >= start_date if start_date else True)
+            and (tx.tx_datetime_ist[:10] <= end_date if end_date else True)
+            if use_custom_range
+            else (
+                (tx.indian_fy == target_fy if fy else True)
+                and (tx.month_key == target_month if target_month else True)
+            )
+        )
     ]
 
     total_sub = 0.0
@@ -117,8 +127,18 @@ def get_summary(
             )
         )
 
+    if use_custom_range:
+        if start_date and end_date:
+            period_label = f"{start_date} to {end_date}"
+        elif start_date:
+            period_label = f"From {start_date}"
+        else:
+            period_label = f"Through {end_date}"
+    else:
+        period_label = target_month or target_fy
+
     return SummaryResponse(
-        period=target_month or target_fy,
+        period=period_label,
         indian_fy=target_fy,
         total_subtotal_inr=round(total_sub, 2),
         total_tax_inr=round(total_tax, 2),

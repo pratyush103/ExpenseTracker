@@ -20,6 +20,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -83,6 +85,7 @@ fun SettingsScreen(
     var isCheckingOta by remember { mutableStateOf(false) }
     var isDownloadingOta by remember { mutableStateOf(false) }
     var isFetchingSheetUrl by remember { mutableStateOf(false) }
+    var isEditingCredentials by remember { mutableStateOf(!prefs.isConfigured()) }
     var savedMessage by remember { mutableStateOf("") }
 
     Scaffold(
@@ -117,42 +120,68 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("Backend Connection", style = MaterialTheme.typography.titleMedium)
-                OutlinedTextField(
-                    value = apiUrl,
-                    onValueChange = { apiUrl = it },
-                    label = { Text("Cloud Run API URL") },
-                    placeholder = { Text("https://expense-api-xxx.a.run.app") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = bearerToken,
-                    onValueChange = { bearerToken = it },
-                    label = { Text("Per-Device Bearer Token") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                val looksLikeDriveFolder = sheetUrl.contains("drive.google.com/drive/folders", ignoreCase = true)
+
+                if (isEditingCredentials) {
+                    OutlinedTextField(
+                        value = apiUrl,
+                        onValueChange = { apiUrl = it },
+                        label = { Text("Cloud Run API URL") },
+                        placeholder = { Text("https://expense-api-xxx.a.run.app") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = bearerToken,
+                        onValueChange = { bearerToken = it },
+                        label = { Text("Per-Device Bearer Token") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     OutlinedTextField(
                         value = sheetUrl,
                         onValueChange = { sheetUrl = it },
                         label = { Text("Google Sheet URL (optional)") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedButton(
-                        onClick = {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sheetUrl)))
-                        },
-                        enabled = sheetUrl.isNotBlank(),
-                    ) { Text("Open Sheet") }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            Triple("Cloud Run API URL", apiUrl.isNotBlank(), false),
+                            Triple("Per-Device Bearer Token", bearerToken.isNotBlank(), false),
+                            Triple(
+                                "Google Sheet URL",
+                                sheetUrl.isNotBlank() && !looksLikeDriveFolder,
+                                looksLikeDriveFolder,
+                            ),
+                        ).forEach { (label, ok, warn) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    imageVector = if (ok) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                    contentDescription = if (ok) "Saved" else "Needs attention",
+                                    tint = when {
+                                        ok -> MaterialTheme.colorScheme.primary
+                                        warn -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
                 }
-                val looksLikeDriveFolder = sheetUrl.contains("drive.google.com/drive/folders", ignoreCase = true)
+
                 if (looksLikeDriveFolder) {
                     Text(
                         text = "This looks like a Drive folder link — use your Google Sheet URL (docs.google.com/spreadsheets/...).",
@@ -200,22 +229,50 @@ fun SettingsScreen(
                     listOf("p1" to "Pratyush", "p2" to "Utkarsh", "p3" to "Dipashri").forEach { (id, label) ->
                         FilterChip(
                             selected = activeMember == id,
-                            onClick = { activeMember = id },
+                            onClick = {
+                                activeMember = id
+                                if (!isEditingCredentials) {
+                                    prefs.activeMemberId = id
+                                }
+                            },
                             label = { Text(label) },
                         )
                     }
                 }
-                Button(
-                    onClick = {
-                        prefs.apiBaseUrl = apiUrl
-                        prefs.bearerToken = bearerToken
-                        prefs.sheetUrl = sheetUrl
-                        prefs.activeMemberId = activeMember
-                        MetadataSyncWorker.enqueue(context)
-                        savedMessage = "Saved securely in EncryptedSharedPreferences"
-                    },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Save Credentials") }
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (isEditingCredentials) {
+                        Button(
+                            onClick = {
+                                prefs.apiBaseUrl = apiUrl
+                                prefs.bearerToken = bearerToken
+                                prefs.sheetUrl = sheetUrl
+                                prefs.activeMemberId = activeMember
+                                MetadataSyncWorker.enqueue(context)
+                                isEditingCredentials = !prefs.isConfigured()
+                                savedMessage = "Saved securely in EncryptedSharedPreferences"
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Save Credentials") }
+                    } else {
+                        Button(
+                            onClick = {
+                                isEditingCredentials = true
+                                savedMessage = ""
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Edit Credentials") }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sheetUrl)))
+                        },
+                        enabled = sheetUrl.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Open Sheet") }
+                }
                 if (savedMessage.isNotBlank()) {
                     Text(savedMessage, style = MaterialTheme.typography.labelMedium)
                 }

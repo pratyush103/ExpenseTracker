@@ -413,8 +413,8 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 13
-    assert data["version_name"] == "1.2.1"
+    assert data["version_code"] == 14
+    assert data["version_name"] == "1.2.2"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
 
@@ -1738,3 +1738,122 @@ def test_recent_search_uploads_history_config_and_sheets_overwrite():
     fake_repo._local = MagicMock(sheets=sheets_mock)
     fake_repo._append_rows("'01_Raw_Events'!A:M", [["r1"]])
     assert values_api.append.call_args.kwargs["insertDataOption"] == "OVERWRITE"
+
+
+def test_date_range_multi_receipt_upload_webhook_and_file_stream():
+    from unittest.mock import MagicMock, patch
+
+    from app.repositories.drive_repo import GoogleDriveRepository
+    from app.services.reconciliation import reconcile_batch
+
+    # 1. Multi-receipt photo without ticket IDs must NEVER merge or flag as POSSIBLE_DUP_REVIEW
+    dual_receipts = GeminiExtractionResult(
+        expenses=[
+            ExtractedExpenseItem(
+                tx_datetime_ist="2026-12-27 21:49:05",
+                merchant_raw="MUMBAI METRO LINE-3",
+                merchant_canonical="Mumbai Metro",
+                category="Transport / Cab / Toll / Metro",
+                amount_subtotal=70.0,
+                amount_gross=70.0,
+                amount_net=70.0,
+                payment_mode=PaymentMode.CASH,
+                tx_type=TxType.EXPENSE,
+            ),
+            ExtractedExpenseItem(
+                tx_datetime_ist="2026-12-27 21:49:05",
+                merchant_raw="MUMBAI METRO LINE-3",
+                merchant_canonical="Mumbai Metro",
+                category="Transport / Cab / Toll / Metro",
+                amount_subtotal=70.0,
+                amount_gross=70.0,
+                amount_net=70.0,
+                payment_mode=PaymentMode.CASH,
+                tx_type=TxType.EXPENSE,
+            ),
+        ]
+    )
+    client, repo, _ = _make_client(gemini=FakeGeminiExtractor(dual_receipts))
+    h = {"Authorization": "Bearer tok-p1"}
+
+    r_up = client.post(
+        "/api/ingest",
+        headers=h,
+        json={
+            "source_channel": "SHARE_IMAGE",
+            "file_name": "two_metro_tickets.jpg",
+            "mime_type": "image/jpeg",
+            "file_base64": base64.b64encode(b"fake-dual-jpeg-bytes").decode("ascii"),
+            "timestamp_ist": "2026-12-27 21:49:05",
+        },
+    )
+    assert r_up.status_code == 200
+    raw_id = r_up.json()["raw_event_id"]
+    tx_ids = r_up.json()["tx_ids"]
+    assert len(tx_ids) == 2
+
+    # Reconciliation guard keeps both distinct transactions untouched
+    mutated, rec_summary = reconcile_batch(repo.list_staged_transactions())
+    assert rec_summary.merged_pairs == 0
+    assert rec_summary.flagged_possible_dups == 0
+    assert mutated == []
+
+    # Uploads endpoint reports BOTH transactions with summed total
+    uploads = client.get("/api/expenses/uploads", headers=h).json()
+    assert len(uploads) == 1
+    assert uploads[0]["raw_event_id"] == raw_id
+    assert uploads[0]["tx_count"] == 2
+    assert uploads[0]["total_amount_net"] == 140.0
+    assert len(uploads[0]["linked_transactions"]) == 2
+    assert uploads[0]["drive_file_url"].startswith("https://drive.google.com/")
+
+    # Streaming endpoint returns persisted document bytes with auth
+    assert client.get(f"/api/expenses/uploads/{raw_id}/file").status_code == 401
+    dl = client.get(f"/api/expenses/uploads/{raw_id}/file", headers=h)
+    assert dl.status_code == 200
+    assert dl.content == b"fake-dual-jpeg-bytes"
+    assert dl.headers["content-type"].startswith("image/jpeg")
+
+    # 2. Custom date range filtering on both /api/summary and /api/expenses/recent
+    client.post(
+        "/api/ingest",
+        headers=h,
+        json={
+            "source_channel": "QUICK_CASH",
+            "amount_hint": 500.0,
+            "payer_hint": "p1",
+            "category_hint": "Dining & Food",
+            "note_override": "Nov Lunch",
+            "timestamp_ist": "2026-11-15 13:00:00",
+        },
+    )
+    s_nov = client.get(
+        "/api/summary?start_date=2026-11-01&end_date=2026-11-30", headers=h
+    ).json()
+    assert s_nov["period"] == "2026-11-01 to 2026-11-30"
+    assert s_nov["total_net_spend_inr"] == 500.0
+
+    rec_dec = client.get(
+        "/api/expenses/recent?start_date=2026-12-20&end_date=2026-12-31", headers=h
+    ).json()
+    assert len(rec_dec) == 2
+    assert all(t["tx_datetime_ist"].startswith("2026-12-27") for t in rec_dec)
+
+    # 3. Apps Script webhook Drive bridge returns Drive file_id & webViewLink
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status.return_value = None
+    mock_resp.json.return_value = {
+        "file_id": "drv-123",
+        "web_view_link": "https://drive.google.com/file/d/drv-123/view",
+    }
+    drive_bridge = object.__new__(GoogleDriveRepository)
+    drive_bridge.folder_id = "folder-1"
+    drive_bridge.webhook_url = "https://script.google.com/macros/s/test/exec"
+    drive_bridge.webhook_secret = "s3cr3t"
+    drive_bridge.gcs_bucket = ""
+    with patch("app.repositories.drive_repo.httpx.post", return_value=mock_resp) as post_mock:
+        fid, url = drive_bridge.upload_receipt(b"abc", "bill.jpg", "image/jpeg")
+        assert fid == "drv-123"
+        assert url == "https://drive.google.com/file/d/drv-123/view"
+        assert post_mock.call_args.kwargs["json"]["folder_id"] == "folder-1"
+        assert post_mock.call_args.kwargs["json"]["secret"] == "s3cr3t"

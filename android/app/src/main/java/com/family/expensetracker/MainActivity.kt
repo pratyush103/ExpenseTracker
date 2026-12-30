@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -31,6 +32,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.LaunchedEffect
@@ -56,8 +59,10 @@ import com.family.expensetracker.data.remote.SummaryDto
 import com.family.expensetracker.data.remote.UploadHistoryItemDto
 import com.family.expensetracker.data.worker.IngestUploadWorker
 import com.family.expensetracker.notification.ClarificationNotifier
+import com.family.expensetracker.ui.components.AddExpenseSheet
 import com.family.expensetracker.ui.components.PastSmsBackfillDialog
 import com.family.expensetracker.ui.components.QuickCashSheet
+import com.family.expensetracker.ui.components.openPersistedDocument
 import com.family.expensetracker.ui.screens.ActivityScreen
 import com.family.expensetracker.ui.screens.PendingScreen
 import com.family.expensetracker.ui.screens.SettingsScreen
@@ -115,7 +120,9 @@ class MainActivity : ComponentActivity() {
                 }.collectAsState(initial = "Idle")
 
                 var selectedTab by remember { mutableIntStateOf(0) } // 0=Pending, 1=Activity, 2=Uploads
-                var summaryScope by remember { mutableStateOf("fy") } // "fy" | "month"
+                var summaryScope by remember { mutableStateOf("fy") } // "fy" | "month" | "custom"
+                var customStartDate by remember { mutableStateOf<String?>(null) }
+                var customEndDate by remember { mutableStateOf<String?>(null) }
                 var selectedCategory by remember { mutableStateOf<String?>(null) }
                 var searchQuery by remember { mutableStateOf("") }
                 var sortBy by remember { mutableStateOf("date") } // "date" | "amount" | "alpha"
@@ -128,8 +135,10 @@ class MainActivity : ComponentActivity() {
                 var hasLoadedOnce by remember { mutableStateOf(false) }
                 val pageSize = 50
                 var showSettings by remember { mutableStateOf(false) }
+                var showAddMenu by remember { mutableStateOf(false) }
                 var showQuickCash by remember { mutableStateOf(false) }
                 var showPastSmsDialog by remember { mutableStateOf(false) }
+                val snackbarHostState = remember { SnackbarHostState() }
                 var pendingItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
                 var recentItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
                 var uploads by remember { mutableStateOf<List<UploadHistoryItemDto>>(emptyList()) }
@@ -178,6 +187,8 @@ class MainActivity : ComponentActivity() {
                     try {
                         val fyArg = if (summaryScope == "fy") currentIndianFy() else null
                         val monthArg = if (summaryScope == "month") currentMonthKey() else null
+                        val startArg = if (summaryScope == "custom") customStartDate else null
+                        val endArg = if (summaryScope == "custom") customEndDate else null
                         val qArg = searchQuery.trim().ifBlank { null }
                         val offset = if (reset) 0 else recentItems.size
                         val page = withContext(Dispatchers.IO) {
@@ -186,6 +197,8 @@ class MainActivity : ComponentActivity() {
                                 offset = offset,
                                 fy = fyArg,
                                 month = monthArg,
+                                startDate = startArg,
+                                endDate = endArg,
                                 category = selectedCategory,
                                 q = qArg,
                                 sortBy = sortBy,
@@ -216,11 +229,18 @@ class MainActivity : ComponentActivity() {
                     try {
                         val fyArg = if (summaryScope == "fy") currentIndianFy() else null
                         val monthArg = if (summaryScope == "month") currentMonthKey() else null
+                        val startArg = if (summaryScope == "custom") customStartDate else null
+                        val endArg = if (summaryScope == "custom") customEndDate else null
                         val qArg = searchQuery.trim().ifBlank { null }
                         val (s, page) = withContext(Dispatchers.IO) {
                             coroutineScope {
                                 val sumDeferred = async {
-                                    if (fyArg != null) api.getSummary(fy = fyArg) else api.getSummary()
+                                    api.getSummary(
+                                        month = monthArg,
+                                        fy = fyArg,
+                                        startDate = startArg,
+                                        endDate = endArg,
+                                    )
                                 }
                                 val recDeferred = async {
                                     api.getRecent(
@@ -228,6 +248,8 @@ class MainActivity : ComponentActivity() {
                                         offset = 0,
                                         fy = fyArg,
                                         month = monthArg,
+                                        startDate = startArg,
+                                        endDate = endArg,
                                         category = selectedCategory,
                                         q = qArg,
                                         sortBy = sortBy,
@@ -321,10 +343,17 @@ class MainActivity : ComponentActivity() {
                                 }
                                 val fyArg = if (summaryScope == "fy") currentIndianFy() else null
                                 val monthArg = if (summaryScope == "month") currentMonthKey() else null
+                                val startArg = if (summaryScope == "custom") customStartDate else null
+                                val endArg = if (summaryScope == "custom") customEndDate else null
                                 val qArg = searchQuery.trim().ifBlank { null }
                                 val pendingDeferred = async { api.getPending() }
                                 val sumDeferred = async {
-                                    if (fyArg != null) api.getSummary(fy = fyArg) else api.getSummary()
+                                    api.getSummary(
+                                        month = monthArg,
+                                        fy = fyArg,
+                                        startDate = startArg,
+                                        endDate = endArg,
+                                    )
                                 }
                                 val recDeferred = async {
                                     api.getRecent(
@@ -332,6 +361,8 @@ class MainActivity : ComponentActivity() {
                                         offset = 0,
                                         fy = fyArg,
                                         month = monthArg,
+                                        startDate = startArg,
+                                        endDate = endArg,
                                         category = selectedCategory,
                                         q = qArg,
                                         sortBy = sortBy,
@@ -393,6 +424,7 @@ class MainActivity : ComponentActivity() {
                             putExtra(ClarificationNotifier.EXTRA_RAW_TEXT, item.notes)
                             putExtra(ClarificationNotifier.EXTRA_CATEGORY, item.category)
                             putExtra(ClarificationNotifier.EXTRA_PAYMENT_MODE, item.paymentMode.orEmpty())
+                            putExtra(ClarificationNotifier.EXTRA_DRIVE_URL, item.driveFileUrl)
                         }
                     )
                 }
@@ -429,7 +461,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(summaryScope) {
+                LaunchedEffect(summaryScope, customStartDate, customEndDate) {
                     if (!showSettings && hasLoadedOnce) refreshScope(showLoading = true)
                 }
 
@@ -442,6 +474,10 @@ class MainActivity : ComponentActivity() {
                         delay(300L)
                         loadRecentPage(reset = true, showLoading = true)
                     }
+                }
+
+                BackHandler(enabled = showSettings) {
+                    showSettings = false
                 }
 
                 if (showSettings) {
@@ -459,6 +495,7 @@ class MainActivity : ComponentActivity() {
                     )
                 } else {
                     Scaffold(
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
                         topBar = {
                             TopAppBar(
                                 title = {
@@ -488,8 +525,8 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         floatingActionButton = {
-                            FloatingActionButton(onClick = { showQuickCash = true }) {
-                                Icon(Icons.Default.Add, contentDescription = "Quick Cash Entry")
+                            FloatingActionButton(onClick = { showAddMenu = true }) {
+                                Icon(Icons.Default.Add, contentDescription = "Add Expense")
                             }
                         },
                         bottomBar = {
@@ -581,6 +618,14 @@ class MainActivity : ComponentActivity() {
                                         summaryScope = it
                                         selectedCategory = null
                                     },
+                                    customStartDate = customStartDate,
+                                    customEndDate = customEndDate,
+                                    onCustomRangeChange = { startIso, endIso ->
+                                        customStartDate = startIso
+                                        customEndDate = endIso
+                                        summaryScope = "custom"
+                                        selectedCategory = null
+                                    },
                                     selectedCategory = selectedCategory,
                                     onCategorySelect = { selectedCategory = it },
                                     sortBy = sortBy,
@@ -607,13 +652,35 @@ class MainActivity : ComponentActivity() {
                                     onRefresh = { scope.launch { loadUploads(showLoading = true) } },
                                     onOpenTransaction = ::openTxById,
                                     onOpenUrl = { url ->
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        scope.launch {
+                                            openPersistedDocument(context, url, "receipt")
+                                                .onFailure { err ->
+                                                    snackbarHostState.showSnackbar(
+                                                        "Could not open document: ${err.message}"
+                                                    )
+                                                }
                                         }
                                     },
                                 )
                             }
                         }
+                    }
+
+                    if (showAddMenu) {
+                        AddExpenseSheet(
+                            defaultMemberId = prefs.activeMemberId,
+                            onDismiss = { showAddMenu = false },
+                            onChooseCash = { showQuickCash = true },
+                            onUploaded = { count ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        "Queued $count file(s) — uploading & parsing now…"
+                                    )
+                                    refresh(showLoading = false)
+                                    if (selectedTab == 2) loadUploads(showLoading = false)
+                                }
+                            },
+                        )
                     }
 
                     if (showQuickCash) {

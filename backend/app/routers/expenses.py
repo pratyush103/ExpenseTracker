@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app.auth import get_current_member
 from app.logging_utils import format_ist, get_logger, indian_fy, log_event, month_key
@@ -20,6 +20,7 @@ from app.models.schemas import (
     TxStatus,
     TxType,
     UploadHistoryItem,
+    UploadLinkedTransaction,
 )
 from app.repositories import ConflictError
 from app.services.decision_classifier import (
@@ -87,6 +88,15 @@ def _matches_search_query(tx: StagedTransaction, tokens: list[str]) -> bool:
     return all(tok in haystack for tok in tokens)
 
 
+def _resolve_drive_url(ev_raw_id: str, drive_file_id: str, drive_file_url: str) -> str:
+    clean = (drive_file_url or "").strip()
+    if clean and not clean.startswith("api://"):
+        return clean
+    if (drive_file_id or "").startswith("gcs:") or clean.startswith("api://"):
+        return f"/api/expenses/uploads/{ev_raw_id}/file"
+    return clean
+
+
 @router.get("/recent", response_model=list[StagedTransaction])
 def get_recent_expenses(
     request: Request,
@@ -94,6 +104,8 @@ def get_recent_expenses(
     offset: int = Query(default=0, ge=0),
     fy: str | None = Query(default=None),
     month: str | None = Query(default=None),
+    start_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     category: str | None = Query(default=None),
     q: str | None = Query(default=None),
     sort_by: str = Query(default="date", pattern="^(date|amount|alpha)$"),
@@ -101,13 +113,21 @@ def get_recent_expenses(
     _member: str = Depends(get_current_member),
 ) -> list[StagedTransaction]:
     items = request.app.state.repo.list_staged_transactions()
+    use_custom_range = bool(start_date or end_date)
     query_tokens = [tok for tok in (q or "").strip().lower().split() if tok]
     visible = [
         tx
         for tx in items
         if tx.status != TxStatus.MERGED_AUTO
-        and (tx.indian_fy == fy if fy else True)
-        and (tx.month_key == month if month else True)
+        and (
+            (tx.tx_datetime_ist[:10] >= start_date if start_date else True)
+            and (tx.tx_datetime_ist[:10] <= end_date if end_date else True)
+            if use_custom_range
+            else (
+                (tx.indian_fy == fy if fy else True)
+                and (tx.month_key == month if month else True)
+            )
+        )
         and (tx.category.lower() == category.lower() if category else True)
         and _matches_search_query(tx, query_tokens)
     ]
@@ -145,20 +165,39 @@ def get_upload_history(
     raw_events = repo.list_raw_events()
     staged_items = repo.list_staged_transactions()
 
-    tx_by_raw_id: dict[str, StagedTransaction] = {}
+    txs_by_raw_id: dict[str, list[StagedTransaction]] = {}
     for tx in staged_items:
         for rid in tx.merged_raw_event_ids:
-            existing = tx_by_raw_id.get(rid)
-            if existing is None or (
-                existing.status == TxStatus.MERGED_AUTO and tx.status != TxStatus.MERGED_AUTO
-            ):
-                tx_by_raw_id[rid] = tx
+            txs_by_raw_id.setdefault(rid, []).append(tx)
 
     uploads: list[UploadHistoryItem] = []
     for ev in raw_events:
         if ev.source_channel not in _UPLOAD_CHANNELS and not ev.drive_file_url.strip():
             continue
-        linked = tx_by_raw_id.get(ev.raw_event_id)
+        all_linked = txs_by_raw_id.get(ev.raw_event_id, [])
+        active_linked = [t for t in all_linked if t.status != TxStatus.MERGED_AUTO]
+        chosen = active_linked if active_linked else all_linked
+        chosen.sort(key=lambda t: _parse_sort_dt(t.tx_datetime_ist), reverse=True)
+        first = chosen[0] if chosen else None
+
+        linked_models = [
+            UploadLinkedTransaction(
+                tx_id=t.tx_id,
+                merchant_canonical=t.merchant_canonical,
+                amount_net=t.amount_net,
+                category=t.category,
+                status=t.status,
+                tx_datetime_ist=t.tx_datetime_ist,
+            )
+            for t in chosen
+        ]
+        total_amount = round(sum(t.amount_net for t in chosen), 2) if chosen else None
+        resolved_url = _resolve_drive_url(
+            ev.raw_event_id,
+            ev.drive_file_id,
+            ev.drive_file_url or (first.drive_file_url if first else ""),
+        )
+
         uploads.append(
             UploadHistoryItem(
                 raw_event_id=ev.raw_event_id,
@@ -167,19 +206,57 @@ def get_upload_history(
                 logged_by=ev.logged_by,
                 file_name=ev.sender_or_origin.strip(),
                 raw_text=ev.raw_text,
-                drive_file_url=ev.drive_file_url or (linked.drive_file_url if linked else ""),
+                drive_file_url=resolved_url,
                 parse_tier=ev.parse_tier,
                 status=ev.status,
                 error_message=ev.error_message,
-                tx_id=linked.tx_id if linked else None,
-                merchant_canonical=linked.merchant_canonical if linked else None,
-                amount_net=linked.amount_net if linked else None,
-                category=linked.category if linked else None,
-                tx_status=linked.status if linked else None,
+                tx_id=first.tx_id if first else None,
+                merchant_canonical=first.merchant_canonical if first else None,
+                amount_net=first.amount_net if first else None,
+                category=first.category if first else None,
+                tx_status=first.status if first else None,
+                tx_ids=[t.tx_id for t in chosen],
+                tx_count=len(chosen),
+                total_amount_net=total_amount,
+                linked_transactions=linked_models,
             )
         )
     uploads.sort(key=lambda u: _parse_sort_dt(u.received_at_ist), reverse=True)
     return uploads[:limit]
+
+
+@router.get("/uploads/{raw_event_id}/file")
+def download_upload_file(
+    raw_event_id: str,
+    request: Request,
+    _member: str = Depends(get_current_member),
+) -> Response:
+    repo = request.app.state.repo
+    ev = next((e for e in repo.list_raw_events() if e.raw_event_id == raw_event_id), None)
+    if ev is None or not ev.drive_file_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stored document not found for this upload.",
+        )
+    drive = getattr(request.app.state, "drive", None)
+    if drive is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document storage backend is unavailable.",
+        )
+    fetched = drive.download_receipt(ev.drive_file_id)
+    if fetched is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document bytes are unavailable in storage.",
+        )
+    content, mime_type, file_name = fetched
+    safe_name = (ev.sender_or_origin or file_name or raw_event_id).replace('"', "_")
+    return Response(
+        content=content,
+        media_type=mime_type,
+        headers={"Content-Disposition": f'inline; filename="{safe_name}"'},
+    )
 
 
 @router.get("/{tx_id}", response_model=StagedTransaction)
@@ -194,14 +271,21 @@ def get_expense(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Transaction {tx_id} not found"
         )
-    if tx.merged_raw_event_ids and " | " not in tx.notes:
+    if tx.merged_raw_event_ids and (" | " not in tx.notes or not tx.drive_file_url):
         raw_map = {e.raw_event_id: e for e in repo.list_raw_events()}
         for rid in tx.merged_raw_event_ids:
             ev = raw_map.get(rid)
-            if ev and ev.raw_text.strip():
+            if not ev:
+                continue
+            if not tx.drive_file_url and (ev.drive_file_url or ev.drive_file_id):
+                tx.drive_file_url = _resolve_drive_url(
+                    ev.raw_event_id, ev.drive_file_id, ev.drive_file_url
+                )
+            if " | " not in tx.notes and ev.raw_text.strip():
                 snippet = " ".join(ev.raw_text.strip().split())
                 tx.notes = f"{tx.notes} | {snippet}".strip(" |")
-                break
+    elif tx.drive_file_url.startswith("api://") and tx.merged_raw_event_ids:
+        tx.drive_file_url = f"/api/expenses/uploads/{tx.merged_raw_event_ids[0]}/file"
     return tx
 
 

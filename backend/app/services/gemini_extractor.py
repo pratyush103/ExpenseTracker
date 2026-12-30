@@ -59,9 +59,12 @@ def build_system_prompt(accounts: list[AccountRecord], categories: list[Category
         "'Transport / Cab / Toll / Metro'; hotels and overnight stays belong in 'Lodging'.\n"
         "3. ABSTENTION RULE: If a receipt is a pre-payment thermal bill (no PAID/UPI/Card/Cash proof), "
         "set payment_mode=null and account_id=null. NEVER guess the tender.\n"
-        "4. MULTI-TICKET RULE: If a photo shows multiple distinct tickets (e.g. two Metro tickets with "
-        "different ticket numbers under one order ID), emit ONE item per ticket preserving order_or_bill_id "
-        "and each distinct ticket_or_ref_nos.\n"
+        "4. MULTI-RECEIPT & MULTI-TICKET RULE: A single photo or PDF may contain MULTIPLE separate "
+        "physical receipts, bills, invoices, or tickets (from the same merchant OR different merchants, "
+        "placed side-by-side or stacked, e.g. two Metro tickets with different ticket numbers under one "
+        "order ID). Emit ONE separate item in 'expenses' for EACH distinct physical receipt/ticket. "
+        "NEVER sum multiple receipts into one entry. Preserve each slip's distinct ticket_or_ref_nos, "
+        "order_or_bill_id, merchant_canonical, amount_net, and payment_mode.\n"
         "5. MULTI-PAGE PDF RULE: Read ALL pages. Extract route/trip notes from Page 2+. "
         "IGNORE loyalty credits/cashback earned (e.g. Uber One credits earned) — only extract the payable fare.\n"
         "6. PAYER RULE: If a receipt prints a passenger/customer name matching p1/Pratyush, p2/Utkarsh, "
@@ -140,7 +143,14 @@ class GeminiInteractionsExtractor:
             contents.append({"type": "text", "text": f"logged_by={logged_by}\n{raw_text}"})
         else:
             contents.append(
-                {"type": "text", "text": f"logged_by={logged_by}\nExtract all expenses."}
+                {
+                    "type": "text",
+                    "text": (
+                        f"logged_by={logged_by}\n"
+                        "Extract EVERY distinct receipt, bill, or ticket visible in this image "
+                        "or document as its own item in 'expenses'."
+                    ),
+                }
             )
 
         if file_bytes and mime_type:

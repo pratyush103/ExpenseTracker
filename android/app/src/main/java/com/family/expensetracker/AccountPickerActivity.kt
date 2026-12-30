@@ -70,6 +70,7 @@ import com.family.expensetracker.data.remote.CreateAccountRequestDto
 import com.family.expensetracker.data.remote.ExpensePatchDto
 import com.family.expensetracker.data.remote.StagedTransactionDto
 import com.family.expensetracker.notification.ClarificationNotifier
+import com.family.expensetracker.ui.components.openPersistedDocument
 import com.family.expensetracker.ui.theme.ExpenseTrackerTheme
 import com.family.expensetracker.ui.theme.LocalChartPalette
 import kotlinx.coroutines.Dispatchers
@@ -229,6 +230,7 @@ class AccountPickerActivity : ComponentActivity() {
         val extraRawText = intent.getStringExtra(ClarificationNotifier.EXTRA_RAW_TEXT).orEmpty()
         val extraCategory = intent.getStringExtra(ClarificationNotifier.EXTRA_CATEGORY).orEmpty()
         val extraPaymentMode = intent.getStringExtra(ClarificationNotifier.EXTRA_PAYMENT_MODE).orEmpty()
+        val extraDriveUrl = intent.getStringExtra(ClarificationNotifier.EXTRA_DRIVE_URL).orEmpty()
 
         val prefs = SecurePrefs(applicationContext)
 
@@ -245,6 +247,7 @@ class AccountPickerActivity : ComponentActivity() {
                 var merchantDisplay by remember { mutableStateOf(extraMerchant.ifBlank { "Assign Payment Account" }) }
                 var dateTimeDisplay by remember { mutableStateOf(extraDateTime) }
                 var rawContextDisplay by remember { mutableStateOf(extraRawText) }
+                var driveFileUrl by remember { mutableStateOf(extraDriveUrl) }
                 var amountText by remember { mutableStateOf(extraAmount?.let { "%.2f".format(it) }.orEmpty()) }
                 var category by remember { mutableStateOf(extraCategory.ifBlank { "Misc / Uncategorized" }) }
                 var applyToMerchant by remember { mutableStateOf(true) }
@@ -327,6 +330,7 @@ class AccountPickerActivity : ComponentActivity() {
                                 merchantDisplay = match.merchantCanonical
                                 dateTimeDisplay = match.txDatetimeIst
                                 if (match.notes.isNotBlank()) rawContextDisplay = match.notes
+                                if (match.driveFileUrl.isNotBlank()) driveFileUrl = match.driveFileUrl
                                 amountText = "%.2f".format(match.amountNet)
                                 payer = match.payer
                                 category = match.category
@@ -471,6 +475,31 @@ class AccountPickerActivity : ComponentActivity() {
                                             }
                                         }
                                     }
+                                }
+                            }
+
+                            if (driveFileUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            openPersistedDocument(
+                                                applicationContext,
+                                                driveFileUrl,
+                                                merchantDisplay.ifBlank { "receipt" },
+                                            ).onFailure { err ->
+                                                errorText = "Could not open document: ${err.message}"
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ReceiptLong,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("View Uploaded Document")
                                 }
                             }
 
