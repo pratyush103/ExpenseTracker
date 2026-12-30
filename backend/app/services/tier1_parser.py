@@ -161,7 +161,100 @@ _VEHICLE_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z]{1,2}\d{4})\b", re.IGNORECASE)
 
 _DATETIME_RE = re.compile(r"(\d{2})[-/](\d{2})[-/](\d{2,4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?")
 
-_ISO_DATETIME_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?")
+_ISO_DATETIME_RE = re.compile(
+    r"\b(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?\b"
+)
+
+_SECURITY_DISCLAIMER_RE = re.compile(
+    r"\b(?:not\s+u\s*\?|if\s+not\s+(?:done\s+by\s+)?you|fwd\s+this\s+sms|to\s+block\s+upi).*$",
+    re.IGNORECASE,
+)
+
+_BUILTIN_CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    (
+        "Travel & Lodging",
+        (
+            "travel",
+            "irctc",
+            "redbus",
+            "goibibo",
+            "makemytrip",
+            "yatra",
+            "cleartrip",
+            "indigo",
+            "air india",
+            "vistara",
+            "akasa",
+            "oyo",
+            "airbnb",
+        ),
+    ),
+    (
+        "Dining & Food",
+        (
+            "caterer",
+            "mcdonald",
+            "mc donald",
+            "kfc",
+            "domino",
+            "pizza",
+            "burger",
+            "bakery",
+            "sweet",
+            "biryani",
+            "coffee",
+            "starbucks",
+            "subway",
+            "canteen",
+            "snacks",
+            "zomato",
+            "swiggy",
+            "restaurant",
+            "cafe",
+            "chai",
+        ),
+    ),
+    (
+        "Groceries & Essentials",
+        (
+            "supermarket",
+            "super market",
+            "shree dev super",
+            "instant retail",
+            "dmart",
+            "blinkit",
+            "zepto",
+            "bigbasket",
+            "instamart",
+            "kirana",
+            "grocery",
+            "dairy",
+            "provision",
+            "general store",
+            "mart",
+        ),
+    ),
+    (
+        "Utilities & Bills",
+        (
+            "google play",
+            "netflix",
+            "spotify",
+            "youtube",
+            "electricity",
+            "broadband",
+            "airtel",
+            "jio",
+            "recharge",
+            "billdesk",
+            "bbps",
+            "gas",
+            "water",
+            "rent",
+            "ppf",
+        ),
+    ),
+]
 
 _CC_BILL_PAYMENT_RE = re.compile(
     r"(?:credit\s*card\s*(?:bill\s*)?payment|payment\s*(?:of\s*.{0,20})?received\s*(?:towards|for)\s*(?:your\s*)?(?:credit\s*)?card|"
@@ -194,7 +287,7 @@ def _extract_datetime_ist(text: str, fallback_ist: str) -> str:
     iso = _ISO_DATETIME_RE.search(text)
     if iso:
         y, mo, d, h, mi, s = iso.groups()
-        return f"{y}-{mo}-{d} {h}:{mi}:{s or '00'}"
+        return f"{y}-{mo}-{d} {h or '00'}:{mi or '00'}:{s or '00'}"
     m = _DATETIME_RE.search(text)
     if m:
         d, mo, y, h, mi, s = m.groups()
@@ -371,6 +464,9 @@ def _detect_category(merchant: str, text: str, categories: list[CategoryRecord])
     for cat in categories:
         if any(kw.lower() in haystack for kw in cat.merchant_keywords if kw):
             return cat.category_name
+    for cat_name, keywords in _BUILTIN_CATEGORY_KEYWORDS:
+        if any(kw in haystack for kw in keywords):
+            return cat_name
     return "Misc / Uncategorized"
 
 
@@ -527,7 +623,8 @@ def parse_tier1_sms(
     elif (xfer_match := _TRANSFERRED_TO_RE.search(text)) is not None:
         merchant = xfer_match.group(1).strip(" .,-")
     else:
-        mm = _MERCHANT_AT_RE.search(text)
+        sanitized_text = _SECURITY_DISCLAIMER_RE.sub("", text).strip()
+        mm = _MERCHANT_AT_RE.search(sanitized_text)
         merchant = mm.group(1).strip(" .,-") if mm else (sender or "Unknown Merchant")
         merchant = re.sub(r"\s+(?:thru|via)$", "", merchant, flags=re.IGNORECASE).strip()
 

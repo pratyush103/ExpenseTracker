@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.auth import get_current_member
-from app.logging_utils import format_ist
+from app.logging_utils import format_ist, indian_fy, month_key
 from app.models.schemas import (
     AccountRecord,
     AuditLogEntry,
@@ -35,6 +36,18 @@ _PENDING_STATUSES = {
 }
 
 
+def _parse_sort_dt(ts: str) -> datetime:
+    clean = (ts or "").strip()
+    if not clean:
+        return datetime.min
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(clean[:19], fmt)
+        except ValueError:
+            continue
+    return datetime.min
+
+
 @router.get("/pending", response_model=list[StagedTransaction])
 def get_pending_expenses(
     request: Request,
@@ -42,20 +55,53 @@ def get_pending_expenses(
 ) -> list[StagedTransaction]:
     items = request.app.state.repo.list_staged_transactions()
     pending = [tx for tx in items if tx.status in _PENDING_STATUSES]
-    pending.sort(key=lambda t: t.tx_datetime_ist, reverse=True)
+    pending.sort(key=lambda t: _parse_sort_dt(t.tx_datetime_ist), reverse=True)
     return pending
 
 
 @router.get("/recent", response_model=list[StagedTransaction])
 def get_recent_expenses(
     request: Request,
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=500, ge=1, le=1000),
+    fy: str | None = Query(default=None),
+    month: str | None = Query(default=None),
+    category: str | None = Query(default=None),
     _member: str = Depends(get_current_member),
 ) -> list[StagedTransaction]:
     items = request.app.state.repo.list_staged_transactions()
-    visible = [tx for tx in items if tx.status != TxStatus.MERGED_AUTO]
-    visible.sort(key=lambda t: t.tx_datetime_ist, reverse=True)
+    visible = [
+        tx
+        for tx in items
+        if tx.status != TxStatus.MERGED_AUTO
+        and (tx.indian_fy == fy if fy else True)
+        and (tx.month_key == month if month else True)
+        and (tx.category.lower() == category.lower() if category else True)
+    ]
+    visible.sort(key=lambda t: _parse_sort_dt(t.tx_datetime_ist), reverse=True)
     return visible[:limit]
+
+
+@router.get("/{tx_id}", response_model=StagedTransaction)
+def get_expense(
+    tx_id: str,
+    request: Request,
+    _member: str = Depends(get_current_member),
+) -> StagedTransaction:
+    repo = request.app.state.repo
+    tx = repo.get_staged_transaction(tx_id)
+    if tx is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Transaction {tx_id} not found"
+        )
+    if tx.merged_raw_event_ids and " | " not in tx.notes:
+        raw_map = {e.raw_event_id: e for e in repo.list_raw_events()}
+        for rid in tx.merged_raw_event_ids:
+            ev = raw_map.get(rid)
+            if ev and ev.raw_text.strip():
+                snippet = " ".join(ev.raw_text.strip().split())
+                tx.notes = f"{tx.notes} | {snippet}".strip(" |")
+                break
+    return tx
 
 
 @router.post("/reparse-pending", response_model=ReparsePendingResponse)
@@ -277,6 +323,12 @@ def patch_expense(
         updated.category = patch.category
     if patch.merchant_canonical is not None:
         updated.merchant_canonical = patch.merchant_canonical
+    if patch.tx_datetime_ist is not None:
+        updated.tx_datetime_ist = patch.tx_datetime_ist.strip()
+        dt_obj = _parse_sort_dt(updated.tx_datetime_ist)
+        if dt_obj != datetime.min:
+            updated.indian_fy = indian_fy(dt_obj)
+            updated.month_key = month_key(dt_obj)
     if patch.amount_net is not None:
         updated.amount_net = round(patch.amount_net, 2)
     if patch.amount_subtotal is not None:

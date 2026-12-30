@@ -245,6 +245,7 @@ class ExpensePatchRequest(BaseModel):
     payer: str | None = None
     category: str | None = None
     merchant_canonical: str | None = None
+    tx_datetime_ist: str | None = None
     amount_net: float | None = None
     amount_subtotal: float | None = None
     tax_amount: float | None = None

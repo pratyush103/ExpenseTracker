@@ -2,6 +2,8 @@ package com.family.expensetracker.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.family.expensetracker.data.remote.CategoryRollupDto
 import com.family.expensetracker.data.remote.MemberRollupDto
@@ -33,6 +39,8 @@ import com.family.expensetracker.ui.theme.LocalChartPalette
 import com.family.expensetracker.ui.theme.TabularAmountStyle
 import com.family.expensetracker.ui.theme.TabularCaptionStyle
 import java.util.Locale
+import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.max
 
 fun formatInr(amount: Double): String {
@@ -44,11 +52,16 @@ fun formatInr(amount: Double): String {
 fun CategoryDonutCard(
     categories: List<CategoryRollupDto>,
     totalNetInr: Double,
+    selectedCategory: String? = null,
+    onCategorySelect: (String?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalChartPalette.current
     val positive = categories.filter { it.netSpendInr > 0 }
     val sumPositive = max(positive.sumOf { it.netSpendInr }, 0.01)
+    val selectedRollup = selectedCategory?.let { sel ->
+        categories.firstOrNull { it.categoryName.equals(sel, ignoreCase = true) }
+    }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -59,49 +72,118 @@ fun CategoryDonutCard(
                 text = "Category Breakdown (Locked Colors)",
                 style = MaterialTheme.typography.titleMedium,
             )
+            Text(
+                text = if (selectedCategory != null) {
+                    "Filtering: ${selectedCategory.substringBefore(" /")} • tap again to clear"
+                } else {
+                    "Tap a slice or category to filter transactions"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(116.dp)) {
-                    Canvas(modifier = Modifier.size(104.dp)) {
-                        val stroke = Stroke(width = 18.dp.toPx(), cap = StrokeCap.Butt)
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(128.dp)) {
+                    Canvas(
+                        modifier = Modifier
+                            .size(116.dp)
+                            .pointerInput(positive, selectedCategory) {
+                                detectTapGestures { offset ->
+                                    if (positive.isEmpty()) return@detectTapGestures
+                                    val cx = size.width / 2f
+                                    val cy = size.height / 2f
+                                    val dx = offset.x - cx
+                                    val dy = offset.y - cy
+                                    val dist = hypot(dx, dy)
+                                    val outerRadius = size.width / 2f
+                                    val strokePx = 24.dp.toPx()
+                                    val innerRadius = outerRadius - strokePx * 1.25f
+
+                                    if (dist < innerRadius) {
+                                        onCategorySelect(null)
+                                        return@detectTapGestures
+                                    }
+                                    if (dist <= outerRadius + 8.dp.toPx()) {
+                                        val angle = ((Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() + 90f + 360f) % 360f)
+                                        var cumulative = 0f
+                                        for (cat in positive) {
+                                            val sweep = ((cat.netSpendInr / sumPositive) * 360.0).toFloat()
+                                            if (angle in cumulative..(cumulative + sweep)) {
+                                                val next = if (selectedCategory.equals(cat.categoryName, ignoreCase = true)) {
+                                                    null
+                                                } else {
+                                                    cat.categoryName
+                                                }
+                                                onCategorySelect(next)
+                                                return@detectTapGestures
+                                            }
+                                            cumulative += sweep
+                                        }
+                                    }
+                                }
+                            },
+                    ) {
+                        val defaultStroke = Stroke(width = 18.dp.toPx(), cap = StrokeCap.Butt)
                         if (positive.isEmpty()) {
                             drawArc(
                                 color = palette.catSlate.copy(alpha = 0.25f),
                                 startAngle = 0f,
                                 sweepAngle = 360f,
                                 useCenter = false,
-                                style = stroke,
+                                style = defaultStroke,
                             )
                         } else {
                             var startAngle = -90f
                             positive.forEach { cat ->
                                 val sweep = ((cat.netSpendInr / sumPositive) * 360.0).toFloat()
+                                val isSelected = selectedCategory != null &&
+                                    selectedCategory.equals(cat.categoryName, ignoreCase = true)
+                                val alpha = when {
+                                    selectedCategory == null -> 1f
+                                    isSelected -> 1f
+                                    else -> 0.22f
+                                }
+                                val strokeWidth = when {
+                                    selectedCategory == null -> 18.dp.toPx()
+                                    isSelected -> 23.dp.toPx()
+                                    else -> 15.dp.toPx()
+                                }
                                 drawArc(
-                                    color = palette.colorForKey(cat.colorKey),
+                                    color = palette.colorForKey(cat.colorKey).copy(alpha = alpha),
                                     startAngle = startAngle,
                                     sweepAngle = sweep,
                                     useCenter = false,
                                     topLeft = Offset.Zero,
                                     size = Size(size.width, size.height),
-                                    style = stroke,
+                                    style = Stroke(width = strokeWidth, cap = StrokeCap.Butt),
                                 )
                                 startAngle += sweep
                             }
                         }
                     }
-                    Text(
-                        text = formatInr(totalNetInr).replace(".00", ""),
-                        style = TabularCaptionStyle,
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = formatInr(selectedRollup?.netSpendInr ?: totalNetInr).replace(".00", ""),
+                            style = TabularCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
+                            textAlign = TextAlign.Center,
+                        )
+                        if (selectedCategory != null) {
+                            Text(
+                                text = "Tap to clear",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (categories.isEmpty()) {
                         Text(
@@ -110,27 +192,47 @@ fun CategoryDonutCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        categories.take(6).forEach { cat ->
+                        categories.forEach { cat ->
+                            val isSelected = selectedCategory != null &&
+                                selectedCategory.equals(cat.categoryName, ignoreCase = true)
+                            val rowAlpha = when {
+                                selectedCategory == null -> 1f
+                                isSelected -> 1f
+                                else -> 0.35f
+                            }
+                            val catColor = palette.colorForKey(cat.colorKey)
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSelected) catColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .clickable {
+                                        onCategorySelect(if (isSelected) null else cat.categoryName)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                                    .graphicsLayer { alpha = rowAlpha },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .size(10.dp)
                                         .clip(CircleShape)
-                                        .background(palette.colorForKey(cat.colorKey)),
+                                        .background(catColor),
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = cat.categoryName.substringBefore(" /"),
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    ),
                                     modifier = Modifier.weight(1f),
                                     maxLines = 1,
                                 )
                                 Text(
                                     text = formatInr(cat.netSpendInr).replace(".00", ""),
-                                    style = TabularCaptionStyle,
+                                    style = TabularCaptionStyle.copy(
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    ),
                                 )
                             }
                         }

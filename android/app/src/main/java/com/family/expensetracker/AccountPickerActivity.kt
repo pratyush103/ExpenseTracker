@@ -3,6 +3,7 @@ package com.family.expensetracker
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -35,11 +38,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import com.family.expensetracker.data.local.AppDatabase
 import com.family.expensetracker.data.local.CachedAccountEntity
+import com.family.expensetracker.data.local.CachedCategoryEntity
 import com.family.expensetracker.data.local.SecurePrefs
 import com.family.expensetracker.data.remote.ApiClientFactory
 import com.family.expensetracker.data.remote.CreateAccountRequestDto
@@ -47,6 +52,7 @@ import com.family.expensetracker.data.remote.ExpensePatchDto
 import com.family.expensetracker.data.remote.StagedTransactionDto
 import com.family.expensetracker.notification.ClarificationNotifier
 import com.family.expensetracker.ui.theme.ExpenseTrackerTheme
+import com.family.expensetracker.ui.theme.LocalChartPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -85,8 +91,10 @@ class AccountPickerActivity : ComponentActivity() {
         setContent {
             ExpenseTrackerTheme(dynamicColor = prefs.dynamicColorEnabled) {
                 val scope = rememberCoroutineScope()
+                val palette = LocalChartPalette.current
                 var tx by remember { mutableStateOf<StagedTransactionDto?>(null) }
                 var accounts by remember { mutableStateOf<List<CachedAccountEntity>>(emptyList()) }
+                var categories by remember { mutableStateOf<List<CachedCategoryEntity>>(emptyList()) }
                 var selectedAccountId by remember { mutableStateOf("") }
                 var selectedMode by remember { mutableStateOf(extraPaymentMode.ifBlank { "UPI" }) }
                 var payer by remember { mutableStateOf(prefs.activeMemberId) }
@@ -111,12 +119,13 @@ class AccountPickerActivity : ComponentActivity() {
                     withContext(Dispatchers.IO) {
                         val db = AppDatabase.get(applicationContext)
                         accounts = db.metadataDao().getAccounts()
+                        categories = db.metadataDao().getCategories()
                         val api = ApiClientFactory.create(applicationContext)
                         if (api == null) {
                             errorText = "API URL or token not configured in Settings."
                             return@withContext
                         }
-                        // Always refresh live accounts so Room upgrades / stale ETags never leave only Cash.
+                        // Always refresh live accounts & categories so Room upgrades / stale ETags never leave only Cash.
                         runCatching {
                             val accResp = api.getAccounts(null)
                             if (accResp.isSuccessful) {
@@ -138,23 +147,45 @@ class AccountPickerActivity : ComponentActivity() {
                                 }
                             }
                         }
+                        runCatching {
+                            val catResp = api.getCategories(null)
+                            if (catResp.isSuccessful) {
+                                catResp.headers()["ETag"]?.let { prefs.categoriesEtag = it }
+                                catResp.body()?.let { list ->
+                                    if (list.isNotEmpty()) {
+                                        val mapped = list.map {
+                                            CachedCategoryEntity(
+                                                categoryId = it.categoryId,
+                                                categoryName = it.categoryName,
+                                                colorKey = it.colorKey,
+                                                lightHex = it.lightHex,
+                                                darkHex = it.darkHex,
+                                            )
+                                        }
+                                        db.metadataDao().upsertCategories(mapped)
+                                        categories = mapped
+                                    }
+                                }
+                            }
+                        }
                         if (txId.isBlank()) {
                             return@withContext
                         }
                         runCatching {
-                            val match = api.getPending().firstOrNull { it.txId == txId }
+                            val match = runCatching { api.getExpense(txId) }.getOrNull()
+                                ?: api.getPending().firstOrNull { it.txId == txId }
                             if (match != null) {
                                 tx = match
                                 merchantDisplay = match.merchantCanonical
                                 dateTimeDisplay = match.txDatetimeIst
-                                if (rawContextDisplay.isBlank()) rawContextDisplay = match.notes
+                                if (match.notes.isNotBlank()) rawContextDisplay = match.notes
                                 amountText = "%.2f".format(match.amountNet)
                                 payer = match.payer
                                 category = match.category
                                 selectedAccountId = match.accountId.orEmpty()
                                 selectedMode = match.paymentMode ?: selectedMode
                             } else {
-                                errorText = "Transaction not found in Pending (may already be resolved or synced)."
+                                errorText = "Transaction not found (may have been removed or synced)."
                             }
                         }.onFailure { err ->
                             errorText = "Could not load transaction: ${err.message ?: "Network / rate limit"}"
@@ -181,8 +212,11 @@ class AccountPickerActivity : ComponentActivity() {
                                 style = MaterialTheme.typography.headlineSmall,
                             )
 
-                            // Always show transaction context card (date, mode, original SMS snippet)
+                            // Always show transaction context & original SMS reference card
                             if (dateTimeDisplay.isNotBlank() || rawContextDisplay.isNotBlank()) {
+                                val refParts = rawContextDisplay.split(" | ", limit = 2)
+                                val refHeader = if (refParts.size == 2) refParts[0] else "SMS / Receipt Reference"
+                                val refBody = if (refParts.size == 2) refParts[1] else rawContextDisplay
                                 Card(
                                     colors = CardDefaults.cardColors(
                                         containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -190,23 +224,35 @@ class AccountPickerActivity : ComponentActivity() {
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
-                                        if (dateTimeDisplay.isNotBlank()) {
-                                            Text(
-                                                text = "${formatDisplayDateTime(dateTimeDisplay)} • ${category.substringBefore(" /")}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary,
-                                            )
-                                        }
-                                        if (rawContextDisplay.isNotBlank()) {
+                                        Text(
+                                            text = buildString {
+                                                if (dateTimeDisplay.isNotBlank()) {
+                                                    append(formatDisplayDateTime(dateTimeDisplay))
+                                                    append(" • ")
+                                                }
+                                                append(refHeader)
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        if (refBody.isNotBlank()) {
                                             Spacer(Modifier.height(4.dp))
                                             Text(
-                                                text = rawContextDisplay,
-                                                style = MaterialTheme.typography.bodyMedium,
+                                                text = refBody,
+                                                style = MaterialTheme.typography.bodySmall,
                                             )
                                         }
                                     }
                                 }
                             }
+
+                            OutlinedTextField(
+                                value = merchantDisplay,
+                                onValueChange = { merchantDisplay = it },
+                                label = { Text("Merchant") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
 
                             OutlinedTextField(
                                 value = amountText,
@@ -216,6 +262,37 @@ class AccountPickerActivity : ComponentActivity() {
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+
+                            Text("Category", style = MaterialTheme.typography.labelMedium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val catOptions = if (categories.isEmpty()) {
+                                    listOf(
+                                        CachedCategoryEntity("transport", "Transport / Cab / Toll / Metro", "cat_blue", "#1E6091", "#64B5F6"),
+                                        CachedCategoryEntity("dining", "Dining & Food", "cat_coral", "#C85A32", "#FF8A65"),
+                                        CachedCategoryEntity("groceries", "Groceries & Essentials", "cat_emerald", "#2D7D5F", "#66BB9A"),
+                                        CachedCategoryEntity("utilities", "Utilities & Bills", "cat_indigo", "#4C56A8", "#9FA8DA"),
+                                        CachedCategoryEntity("shopping", "Shopping & Lifestyle", "cat_plum", "#8E4585", "#CE93D8"),
+                                        CachedCategoryEntity("health", "Health & Pharmacy", "cat_teal", "#00796B", "#4DB6AC"),
+                                        CachedCategoryEntity("travel", "Travel & Lodging", "cat_ochre", "#B27A00", "#FFD54F"),
+                                        CachedCategoryEntity("misc", "Misc / Uncategorized", "cat_slate", "#5C6B73", "#B0BEC5"),
+                                    )
+                                } else categories
+                                catOptions.forEach { cat ->
+                                    FilterChip(
+                                        selected = category.equals(cat.categoryName, ignoreCase = true),
+                                        onClick = { category = cat.categoryName },
+                                        leadingIcon = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.colorForKey(cat.colorKey)),
+                                            )
+                                        },
+                                        label = { Text(cat.categoryName.substringBefore(" /")) },
+                                    )
+                                }
+                            }
 
                             Text("Who Paid?", style = MaterialTheme.typography.labelMedium)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -407,6 +484,7 @@ class AccountPickerActivity : ComponentActivity() {
                                                             paymentMode = selectedMode,
                                                             payer = payer,
                                                             category = category,
+                                                            merchantCanonical = merchantDisplay.trim().ifBlank { currentTx.merchantCanonical },
                                                             amountNet = amountText.toDoubleOrNull(),
                                                             status = "CONFIRMED",
                                                         ),
@@ -417,6 +495,7 @@ class AccountPickerActivity : ComponentActivity() {
                                                 if (notifId != 0) {
                                                     NotificationManagerCompat.from(applicationContext).cancel(notifId)
                                                 }
+                                                setResult(RESULT_OK)
                                                 finish()
                                             } else {
                                                 errorText = result.exceptionOrNull()?.message ?: "Update failed"
@@ -424,7 +503,7 @@ class AccountPickerActivity : ComponentActivity() {
                                         }
                                     },
                                     modifier = Modifier.weight(1f),
-                                ) { Text("Confirm") }
+                                ) { Text(if (tx?.status == "CONFIRMED") "Save Changes" else "Confirm") }
                             }
 
                             if (tx != null) {
@@ -450,6 +529,7 @@ class AccountPickerActivity : ComponentActivity() {
                                                 if (notifId != 0) {
                                                     NotificationManagerCompat.from(applicationContext).cancel(notifId)
                                                 }
+                                                setResult(RESULT_OK)
                                                 finish()
                                             } else {
                                                 errorText = result.exceptionOrNull()?.message ?: "Dismiss failed"

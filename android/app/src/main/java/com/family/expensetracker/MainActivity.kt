@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.family.expensetracker.data.local.AppDatabase
 import com.family.expensetracker.data.local.CachedAccountEntity
+import com.family.expensetracker.data.local.CachedCategoryEntity
 import com.family.expensetracker.data.local.PendingCaptureEntity
 import com.family.expensetracker.data.local.SecurePrefs
 import com.family.expensetracker.data.remote.ApiClientFactory
@@ -106,6 +108,7 @@ class MainActivity : ComponentActivity() {
 
                 var selectedTab by remember { mutableIntStateOf(0) } // 0=Pending, 1=Activity
                 var summaryScope by remember { mutableStateOf("fy") } // "fy" | "month"
+                var selectedCategory by remember { mutableStateOf<String?>(null) }
                 var showSettings by remember { mutableStateOf(false) }
                 var showQuickCash by remember { mutableStateOf(false) }
                 var showPastSmsDialog by remember { mutableStateOf(false) }
@@ -122,6 +125,11 @@ class MainActivity : ComponentActivity() {
                     } else {
                         "FY${year - 1}-${year % 100}"
                     }
+                }
+
+                fun currentMonthKey(): String {
+                    return ZonedDateTime.now(ZoneId.of("Asia/Kolkata"))
+                        .format(DateTimeFormatter.ofPattern("yyyy-MM"))
                 }
 
                 suspend fun refresh() {
@@ -147,12 +155,30 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            val summaryResp = if (summaryScope == "fy") {
-                                api.getSummary(fy = currentIndianFy())
-                            } else {
-                                api.getSummary()
+                            runCatching {
+                                val catResp = api.getCategories(null)
+                                if (catResp.isSuccessful) {
+                                    catResp.headers()["ETag"]?.let { prefs.categoriesEtag = it }
+                                    catResp.body()?.let { list ->
+                                        db.metadataDao().upsertCategories(
+                                            list.map {
+                                                CachedCategoryEntity(
+                                                    categoryId = it.categoryId,
+                                                    categoryName = it.categoryName,
+                                                    colorKey = it.colorKey,
+                                                    lightHex = it.lightHex,
+                                                    darkHex = it.darkHex,
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
                             }
-                            Triple(api.getPending(), api.getRecent(), summaryResp)
+                            val fyArg = if (summaryScope == "fy") currentIndianFy() else null
+                            val monthArg = if (summaryScope == "month") currentMonthKey() else null
+                            val summaryResp = if (fyArg != null) api.getSummary(fy = fyArg) else api.getSummary()
+                            val recentResp = api.getRecent(limit = 500, fy = fyArg, month = monthArg)
+                            Triple(api.getPending(), recentResp, summaryResp)
                         }
                         pendingItems = p
                         recentItems = r
@@ -161,6 +187,26 @@ class MainActivity : ComponentActivity() {
                     }.onFailure { err ->
                         refreshError = err.message ?: "Network / rate limit"
                     }
+                }
+
+                val editTxLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartActivityForResult()
+                ) {
+                    scope.launch { refresh() }
+                }
+
+                fun openTxReview(item: StagedTransactionDto) {
+                    editTxLauncher.launch(
+                        Intent(context, AccountPickerActivity::class.java).apply {
+                            putExtra(ClarificationNotifier.EXTRA_TX_ID, item.txId)
+                            putExtra(ClarificationNotifier.EXTRA_MERCHANT, item.merchantCanonical)
+                            putExtra(ClarificationNotifier.EXTRA_AMOUNT, item.amountNet)
+                            putExtra(ClarificationNotifier.EXTRA_DATETIME, item.txDatetimeIst)
+                            putExtra(ClarificationNotifier.EXTRA_RAW_TEXT, item.notes)
+                            putExtra(ClarificationNotifier.EXTRA_CATEGORY, item.category)
+                            putExtra(ClarificationNotifier.EXTRA_PAYMENT_MODE, item.paymentMode.orEmpty())
+                        }
+                    )
                 }
 
                 fun triggerSyncNow() {
@@ -250,19 +296,7 @@ class MainActivity : ComponentActivity() {
                                     refreshError = refreshError,
                                     onSyncNow = ::triggerSyncNow,
                                     onOpenPastSms = { showPastSmsDialog = true },
-                                    onPickAccount = { item ->
-                                        startActivity(
-                                            Intent(context, AccountPickerActivity::class.java).apply {
-                                                putExtra(ClarificationNotifier.EXTRA_TX_ID, item.txId)
-                                                putExtra(ClarificationNotifier.EXTRA_MERCHANT, item.merchantCanonical)
-                                                putExtra(ClarificationNotifier.EXTRA_AMOUNT, item.amountNet)
-                                                putExtra(ClarificationNotifier.EXTRA_DATETIME, item.txDatetimeIst)
-                                                putExtra(ClarificationNotifier.EXTRA_RAW_TEXT, item.notes)
-                                                putExtra(ClarificationNotifier.EXTRA_CATEGORY, item.category)
-                                                putExtra(ClarificationNotifier.EXTRA_PAYMENT_MODE, item.paymentMode.orEmpty())
-                                            }
-                                        )
-                                    },
+                                    onPickAccount = ::openTxReview,
                                     onDismissNonExpense = { item ->
                                         scope.launch {
                                             val api = ApiClientFactory.create(context) ?: return@launch
@@ -305,7 +339,13 @@ class MainActivity : ComponentActivity() {
                                     summary = summary,
                                     recentItems = recentItems,
                                     summaryScope = summaryScope,
-                                    onScopeChange = { summaryScope = it },
+                                    onScopeChange = {
+                                        summaryScope = it
+                                        selectedCategory = null
+                                    },
+                                    selectedCategory = selectedCategory,
+                                    onCategorySelect = { selectedCategory = it },
+                                    onTransactionClick = ::openTxReview,
                                 )
                             }
                         }

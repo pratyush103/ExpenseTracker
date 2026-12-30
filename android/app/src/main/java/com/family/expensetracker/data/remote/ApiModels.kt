@@ -124,6 +124,7 @@ data class ExpensePatchDto(
     @SerialName("payment_mode") val paymentMode: String? = null,
     val payer: String? = null,
     val category: String? = null,
+    @SerialName("merchant_canonical") val merchantCanonical: String? = null,
     @SerialName("amount_net") val amountNet: Double? = null,
     val notes: String? = null,
     val status: String? = null,

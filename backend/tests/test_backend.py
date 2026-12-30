@@ -411,8 +411,8 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 7
-    assert data["version_name"] == "1.1.5"
+    assert data["version_code"] == 8
+    assert data["version_name"] == "1.1.6"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
 
@@ -854,3 +854,97 @@ def test_mandate_non_expense_filtering_and_sbi_cbssbi_six_digit_account():
     )
     assert patch_res.status_code == 200
     assert patch_res.json()["include_in_spend"] is False
+
+
+def test_iso_date_only_chronological_sort_get_tx_category_filter_and_retag():
+    client, repo, _ = _make_client()
+
+    # Date-only ISO string (e.g. IT refund) must parse as 2026-08-30, NOT 2030-08-26!
+    r_iso = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "JD-SBIBNK-S",
+            "raw_text": (
+                "Dear Customer, For PAN XXXXXX797P, An IT Refund amount of Rs 13070 "
+                "for AY-2026-27 has been credited to your account XXXXXXXXXX0017 on 2026-08-30. -SBI"
+            ),
+            "timestamp_ist": "2026-08-30 09:00:00",
+        },
+    )
+    assert r_iso.status_code == 200
+    iso_tx = repo.get_staged_transaction(r_iso.json()["tx_ids"][0])
+    assert iso_tx is not None
+    assert iso_tx.tx_datetime_ist.startswith("2026-08-30")
+
+    # Single-digit hour vs two-digit hour sort + PNB security disclaimer stripping + built-in categories
+    client.post(
+        "/api/ingest/batch",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "items": [
+                {
+                    "source_channel": "SMS",
+                    "sender_or_origin": "JK-PNBSMS-S",
+                    "raw_text": (
+                        "A/c X0017 debited INR 120.00 Dt 25-06-26 08:33:54 to PAYTM TRAVEL "
+                        "thru UPI:111.Bal INR 500 Not u?Fwd this SMS to 9264092640 to block UPI.-PNB"
+                    ),
+                    "timestamp_ist": "2026-06-25 8:33:54",
+                },
+                {
+                    "source_channel": "SMS",
+                    "sender_or_origin": "JK-PNBSMS-S",
+                    "raw_text": (
+                        "A/c X0017 debited INR 250.00 Dt 25-06-26 14:10:00 to MC DONALDS "
+                        "thru UPI:222.Bal INR 250 Not u?Fwd this SMS to 9264092640 to block UPI.-PNB"
+                    ),
+                    "timestamp_ist": "2026-06-25 14:10:00",
+                },
+            ]
+        },
+    )
+
+    recent_all = client.get(
+        "/api/expenses/recent?fy=FY2026-27&limit=500",
+        headers={"Authorization": "Bearer tok-p1"},
+    ).json()
+    # True chronological descending: 2026-08-30, then 2026-06-25 14:10, then 2026-06-25 08:33
+    assert recent_all[0]["tx_datetime_ist"].startswith("2026-08-30")
+    assert recent_all[1]["merchant_canonical"] == "MC DONALDS"
+    assert recent_all[1]["category"] == "Dining & Food"
+    assert recent_all[2]["merchant_canonical"] == "PAYTM TRAVEL"
+    assert recent_all[2]["category"] == "Travel & Lodging"
+    assert "9264092640" not in recent_all[1]["merchant_canonical"]
+
+    # Category filter works
+    dining = client.get(
+        "/api/expenses/recent?fy=FY2026-27&category=Dining%20%26%20Food",
+        headers={"Authorization": "Bearer tok-p1"},
+    ).json()
+    assert len(dining) == 1
+    assert dining[0]["merchant_canonical"] == "MC DONALDS"
+
+    # GET /api/expenses/{tx_id} returns confirmed tx with SMS reference
+    detail = client.get(
+        f"/api/expenses/{dining[0]['tx_id']}",
+        headers={"Authorization": "Bearer tok-p1"},
+    )
+    assert detail.status_code == 200
+    assert "MC DONALDS" in detail.json()["notes"]
+
+    # Retag confirmed transaction (category + merchant + date) updates /api/summary immediately
+    patched = client.patch(
+        f"/api/expenses/{iso_tx.tx_id}",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "updated_at_ist": iso_tx.updated_at_ist,
+            "merchant_canonical": "Income Tax Refund AY26-27",
+            "category": "Utilities & Bills",
+            "tx_datetime_ist": "2026-08-30 00:00:00",
+        },
+    )
+    assert patched.status_code == 200
+    assert patched.json()["merchant_canonical"] == "Income Tax Refund AY26-27"
+    assert patched.json()["category"] == "Utilities & Bills"

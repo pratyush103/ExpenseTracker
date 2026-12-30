@@ -39,15 +39,16 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 7
-    ota_latest_version_name: str = "1.1.5"
+    ota_latest_version_code: int = 8
+    ota_latest_version_name: str = "1.1.6"
     ota_download_url: str = (
-        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.5-test.1/app-release.apk"
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.6-test.1/app-release.apk"
     )
-    ota_sha256: str = "4aeba2a7b9be13e6784cdcb1d126423d22fb48c94c94586e2d2dcdf3815b6ebb"
+    ota_sha256: str = "70fb7e1ac5fb36d71211a29cc2978fec4ebb7ce1a49b05bb36aa7b402da50103"
     ota_release_notes: str = (
-        "Ignore UPI mandate/collect/pre-debit/declined/due-date non-expense SMS, fix SBI CBSSBI 6-digit "
-        "account detection & Transferred-to merchant parsing, and add Not an Expense dismiss button."
+        "Interactive category filtering (tap pie slices or legend, highlight selected & dim others), "
+        "true chronological date sorting + dates on cards, click any transaction for SMS reference "
+        "& retagging, ISO date-only fix, and expanded Indian merchant categories."
     )
 
     # Limits

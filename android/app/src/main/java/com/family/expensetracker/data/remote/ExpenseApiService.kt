@@ -42,7 +42,15 @@ interface ExpenseApiService {
     suspend fun getPending(): List<StagedTransactionDto>
 
     @GET("api/expenses/recent")
-    suspend fun getRecent(@Query("limit") limit: Int = 50): List<StagedTransactionDto>
+    suspend fun getRecent(
+        @Query("limit") limit: Int = 500,
+        @Query("fy") fy: String? = null,
+        @Query("month") month: String? = null,
+        @Query("category") category: String? = null,
+    ): List<StagedTransactionDto>
+
+    @GET("api/expenses/{txId}")
+    suspend fun getExpense(@Path("txId") txId: String): StagedTransactionDto
 
     @PATCH("api/expenses/{txId}")
     suspend fun patchExpense(
