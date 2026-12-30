@@ -252,6 +252,7 @@ class ExpensePatchRequest(BaseModel):
     notes: str | None = None
     status: TxStatus | None = None
     keep_both: bool = False
+    apply_to_merchant: bool = True
     split_legs: list[SplitLeg] | None = None
 
 
@@ -318,3 +319,7 @@ class RecategorizeResponse(BaseModel):
     scanned: int
     updated: int
     by_category: dict[str, int] = Field(default_factory=dict)
+    engine: str = "fallback"
+    unique_merchants: int = 0
+    tokens_in: int = 0
+    est_cost_usd: float = 0.0

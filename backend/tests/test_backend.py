@@ -40,7 +40,7 @@ class FakeGeminiExtractor:
         )
 
 
-def _make_client(gemini: FakeGeminiExtractor | None = None):
+def _make_client(gemini: FakeGeminiExtractor | None = None, classifier=None):
     settings = Settings(
         environment="test",
         storage_backend="memory",
@@ -50,7 +50,9 @@ def _make_client(gemini: FakeGeminiExtractor | None = None):
     )
     repo = InMemoryExpenseRepository()
     drive = NoopDriveRepository()
-    app = create_app(settings=settings, repo=repo, drive=drive, gemini=gemini)
+    app = create_app(
+        settings=settings, repo=repo, drive=drive, gemini=gemini, classifier=classifier
+    )
     return TestClient(app), repo, settings
 
 
@@ -1066,3 +1068,287 @@ def test_lodging_split_clean_account_names_and_recategorize_misc():
     assert repo.get_staged_transaction("tx-misc-mcd").category == "Dining & Food"
     assert repo.get_staged_transaction("tx-old-travel").category == "Lodging"
     assert repo.get_staged_transaction("tx-locked-misc").category == "Misc / Uncategorized"
+
+
+class FakeDecisionClassifier:
+    def __init__(self, mapping: dict[str, str]) -> None:
+        self.mapping = {k.lower(): v for k, v in mapping.items()}
+        self.calls: list[list[str]] = []
+
+    def classify_batch(self, items, categories):
+        from app.services.decision_classifier import ClassificationOutcome
+
+        self.calls.append([i.merchant for i in items])
+        out_cats = {}
+        out_confs = {}
+        for item in items:
+            out_cats[item.key] = self.mapping.get(
+                item.merchant.strip().lower(), "Misc / Uncategorized"
+            )
+            out_confs[item.key] = 0.92
+        return ClassificationOutcome(
+            categories=out_cats,
+            confidences=out_confs,
+            tokens_in=100 * len(items),
+            est_cost_usd=round((100 * len(items) / 1_000_000) * 0.10, 6),
+            engine="gemini-decision-2",
+        )
+
+
+def test_gemini_decision_2_classifier_request_parsing_and_batch_ingest():
+    from types import SimpleNamespace
+
+    from app.repositories.memory_repo import default_categories
+    from app.services.decision_classifier import ClassificationItem, GeminiDecisionClassifier
+
+    captured: list[dict] = []
+
+    class FakeDecisionsClient:
+        def create(self, **kwargs):
+            captured.append(kwargs)
+            return SimpleNamespace(
+                answers={
+                    "q1": SimpleNamespace(choice="dining", confidence=0.91),
+                    "q2": SimpleNamespace(choice="shopping", confidence=0.32),  # < 0.45 -> Misc
+                },
+                usage=SimpleNamespace(total_input_tokens=500, total_output_tokens=0),
+            )
+
+    fake_sdk = SimpleNamespace(decisions=FakeDecisionsClient())
+    classifier = GeminiDecisionClassifier(api_key="", model="gemini-decision-2", client=fake_sdk)
+    cats = default_categories()
+    outcome = classifier.classify_batch(
+        [
+            ClassificationItem(key="k1", merchant="LAXMI CATERERS", amount_inr=300.0),
+            ClassificationItem(key="k2", merchant="AMBIGUOUS SHOP", amount_inr=150.0),
+        ],
+        cats,
+    )
+    assert len(captured) == 1
+    assert captured[0]["model"] == "gemini-decision-2"
+    assert captured[0]["questions"]["q1"]["type"] == "choice"
+    assert "lodging" in captured[0]["questions"]["q1"]["criteria"]
+    assert "transport" in captured[0]["questions"]["q1"]["criteria"]
+    assert outcome.categories["k1"] == "Dining & Food"
+    assert outcome.categories["k2"] == "Misc / Uncategorized"
+    assert outcome.tokens_in == 500
+    assert outcome.est_cost_usd == 0.00005
+
+    # Batch ingest deduplicates identical merchants into ONE classify_batch call
+    fake_cls = FakeDecisionClassifier({"BLUE TOKAI": "Dining & Food"})
+    client, repo, _ = _make_client(classifier=fake_cls)
+    resp = client.post(
+        "/api/ingest/batch",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "items": [
+                {
+                    "source_channel": "SMS",
+                    "sender_or_origin": "JK-PNBSMS-S",
+                    "raw_text": "A/c X0017 debited INR 220.00 Dt 25-12-26 10:00:00 to BLUE TOKAI thru UPI:101.-PNB",
+                    "timestamp_ist": "2026-12-25 10:00:00",
+                },
+                {
+                    "source_channel": "SMS",
+                    "sender_or_origin": "JK-PNBSMS-S",
+                    "raw_text": "A/c X0017 debited INR 180.00 Dt 25-12-26 11:00:00 to BLUE TOKAI thru UPI:102.-PNB",
+                    "timestamp_ist": "2026-12-25 11:00:00",
+                },
+            ]
+        },
+    )
+    assert resp.status_code == 200
+    assert len(fake_cls.calls) == 1
+    assert len(fake_cls.calls[0]) == 1
+    for tid in resp.json()["tx_ids"]:
+        assert repo.get_staged_transaction(tid).category == "Dining & Food"
+
+
+def test_merchant_reclassification_propagates_past_and_future():
+    fake_cls = FakeDecisionClassifier({"SHREE SAI SERVICES": "Shopping & Lifestyle"})
+    client, repo, _ = _make_client(classifier=fake_cls)
+
+    repo.append_staged_transactions_batch(
+        [
+            StagedTransaction(
+                tx_id="tx-ss-1",
+                tx_datetime_ist="2026-12-01 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="SHREE SAI SERVICES",
+                category="Misc / Uncategorized",
+                amount_subtotal=500.0,
+                amount_gross=500.0,
+                amount_net=500.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                updated_at_ist="2026-12-01 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-ss-2",
+                tx_datetime_ist="2026-12-05 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="SHREE SAI SERVICES",
+                category="Misc / Uncategorized",
+                amount_subtotal=600.0,
+                amount_gross=600.0,
+                amount_net=600.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                updated_at_ist="2026-12-05 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-ss-3",
+                tx_datetime_ist="2026-12-10 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="shree sai services",
+                category="Misc / Uncategorized",
+                amount_subtotal=700.0,
+                amount_gross=700.0,
+                amount_net=700.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                updated_at_ist="2026-12-10 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-other-1",
+                tx_datetime_ist="2026-12-12 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="OTHER VENDOR",
+                category="Misc / Uncategorized",
+                amount_subtotal=100.0,
+                amount_gross=100.0,
+                amount_net=100.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                updated_at_ist="2026-12-12 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-cash-generic",
+                tx_datetime_ist="2026-12-13 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="Cash Expense",
+                category="Misc / Uncategorized",
+                amount_subtotal=50.0,
+                amount_gross=50.0,
+                amount_net=50.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                updated_at_ist="2026-12-13 10:00:00",
+            ),
+        ]
+    )
+
+    # 1. User reclassifies one SHREE SAI SERVICES row -> Utilities & Bills
+    p1 = client.patch(
+        "/api/expenses/tx-ss-1",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "updated_at_ist": "2026-12-01 10:00:00",
+            "category": "Utilities & Bills",
+        },
+    )
+    assert p1.status_code == 200
+    assert repo.get_staged_transaction("tx-ss-1").category == "Utilities & Bills"
+    assert repo.get_staged_transaction("tx-ss-2").category == "Utilities & Bills"
+    assert repo.get_staged_transaction("tx-ss-3").category == "Utilities & Bills"
+    assert repo.get_staged_transaction("tx-other-1").category == "Misc / Uncategorized"
+    util_cat = next(c for c in repo.get_categories() if c.category_id == "utilities")
+    assert "shree sai services" in util_cat.merchant_keywords
+
+    # 2. Future SMS for SHREE SAI SERVICES overrides fake gemini-decision-2 prediction
+    ing = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "JK-PNBSMS-S",
+            "raw_text": (
+                "A/c X0017 debited INR 800.00 Dt 26-12-26 10:00:00 to SHREE SAI SERVICES "
+                "thru UPI:901.-PNB"
+            ),
+            "timestamp_ist": "2026-12-26 10:00:00",
+        },
+    )
+    assert ing.status_code == 200
+    future_tx_id = ing.json()["tx_ids"][0]
+    assert repo.get_staged_transaction(future_tx_id).category == "Utilities & Bills"
+    assert fake_cls.calls == []  # Short-circuited by learned rule (0 API calls)
+
+    # 3. Reclassifying again moves rule cleanly out of Utilities & Bills into Shopping & Lifestyle
+    latest_ss1 = repo.get_staged_transaction("tx-ss-1")
+    p2 = client.patch(
+        "/api/expenses/tx-ss-1",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "updated_at_ist": latest_ss1.updated_at_ist,
+            "category": "Shopping & Lifestyle",
+        },
+    )
+    assert p2.status_code == 200
+    for tid in ("tx-ss-1", "tx-ss-2", "tx-ss-3", future_tx_id):
+        assert repo.get_staged_transaction(tid).category == "Shopping & Lifestyle"
+    util_after = next(c for c in repo.get_categories() if c.category_id == "utilities")
+    shop_after = next(c for c in repo.get_categories() if c.category_id == "shopping")
+    assert "shree sai services" not in util_after.merchant_keywords
+    assert "shree sai services" in shop_after.merchant_keywords
+
+    # 4. Generic "Cash Expense" must NOT be added to merchant_keywords
+    p_cash = client.patch(
+        "/api/expenses/tx-cash-generic",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "updated_at_ist": "2026-12-13 10:00:00",
+            "category": "Dining & Food",
+        },
+    )
+    assert p_cash.status_code == 200
+    dining_cat = next(c for c in repo.get_categories() if c.category_id == "dining")
+    assert "cash expense" not in [k.lower() for k in dining_cat.merchant_keywords]
+
+    # 5. recategorize-misc supports scope=misc and scope=all using gemini-decision-2
+    fake_cls.mapping["other vendor"] = "Health & Pharmacy"
+    r_misc = client.post(
+        "/api/expenses/recategorize-misc?scope=misc",
+        headers={"Authorization": "Bearer tok-p1"},
+    )
+    assert r_misc.status_code == 200
+    assert r_misc.json()["engine"] == "gemini-decision-2"
+    assert r_misc.json()["updated"] == 1
+    assert repo.get_staged_transaction("tx-other-1").category == "Health & Pharmacy"
+
+    repo.append_staged_transaction(
+        StagedTransaction(
+            tx_id="tx-all-scope",
+            tx_datetime_ist="2026-12-14 10:00:00",
+            indian_fy="FY2026-27",
+            month_key="2026-12",
+            merchant_canonical="NEW CLINIC",
+            category="Shopping & Lifestyle",
+            amount_subtotal=250.0,
+            amount_gross=250.0,
+            amount_net=250.0,
+            payer="p1",
+            logged_by="p1",
+            status=TxStatus.CONFIRMED,
+            is_locked_by_user=False,
+            updated_at_ist="2026-12-14 10:00:00",
+        )
+    )
+    fake_cls.mapping["new clinic"] = "Health & Pharmacy"
+    r_all = client.post(
+        "/api/expenses/recategorize-misc?scope=all",
+        headers={"Authorization": "Bearer tok-p1"},
+    )
+    assert r_all.status_code == 200
+    assert r_all.json()["engine"] == "gemini-decision-2"
+    assert repo.get_staged_transaction("tx-all-scope").category == "Health & Pharmacy"

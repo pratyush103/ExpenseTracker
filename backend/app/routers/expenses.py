@@ -8,7 +8,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.auth import get_current_member
-from app.logging_utils import format_ist, indian_fy, month_key
+from app.logging_utils import format_ist, get_logger, indian_fy, log_event, month_key
 from app.models.schemas import (
     AccountRecord,
     AuditLogEntry,
@@ -21,6 +21,12 @@ from app.models.schemas import (
     TxType,
 )
 from app.repositories import ConflictError
+from app.services.decision_classifier import (
+    ClassificationItem,
+    is_propagatable_merchant,
+    match_exact_merchant_rule,
+    normalize_merchant_key,
+)
 from app.services.tier1_parser import (
     build_auto_account,
     classify_non_expense_financial_sms,
@@ -29,6 +35,7 @@ from app.services.tier1_parser import (
     parse_tier1_sms,
 )
 
+logger = get_logger("app.expenses")
 router = APIRouter(prefix="/api/expenses", tags=["expenses"])
 
 _PENDING_STATUSES = {
@@ -217,7 +224,46 @@ def reparse_pending_expenses(
     if new_accounts:
         added = repo.append_accounts_batch(new_accounts)
         created_ids = [a.account_id for a in added]
+
+    classifier = getattr(request.app.state, "classifier", None)
     if updates:
+        cls_pending: dict[str, ClassificationItem] = {}
+        txs_by_key: dict[str, list[StagedTransaction]] = {}
+        for tx in updates:
+            if tx.status == TxStatus.MERGED_AUTO or tx.tx_type == TxType.TRANSFER_INTERNAL:
+                continue
+            rule_cat = match_exact_merchant_rule(tx.merchant_canonical, categories)
+            if rule_cat is not None:
+                tx.category = rule_cat
+                continue
+            if classifier is None:
+                continue
+            m_key = normalize_merchant_key(tx.merchant_canonical)
+            if not m_key:
+                continue
+            txs_by_key.setdefault(m_key, []).append(tx)
+            cls_pending.setdefault(
+                m_key,
+                ClassificationItem(
+                    key=m_key,
+                    merchant=tx.merchant_canonical,
+                    amount_inr=tx.amount_net,
+                    context=tx.notes,
+                ),
+            )
+        if cls_pending and classifier is not None:
+            try:
+                outcome = classifier.classify_batch(list(cls_pending.values()), categories)
+                for m_key, cat_name in outcome.categories.items():
+                    for tx in txs_by_key.get(m_key, []):
+                        tx.category = cat_name
+            except Exception as exc:
+                log_event(
+                    logger,
+                    "reparse_classifier_fallback",
+                    level="WARNING",
+                    error=str(exc)[:200],
+                )
         repo.update_staged_transactions_batch(updates)
 
     repo.append_audit_log(
@@ -247,24 +293,85 @@ def reparse_pending_expenses(
 @router.post("/recategorize-misc", response_model=RecategorizeResponse)
 def recategorize_misc_expenses(
     request: Request,
+    scope: str = Query(default="misc", pattern="^(misc|all)$"),
     member_id: str = Depends(get_current_member),
 ) -> RecategorizeResponse:
     repo = request.app.state.repo
     categories = repo.get_categories()
     staged = repo.list_staged_transactions()
+    classifier = getattr(request.app.state, "classifier", None)
     now_str = format_ist()
 
-    scanned = 0
-    updates: list[StagedTransaction] = []
-    by_category: dict[str, int] = {}
-
+    candidates: list[StagedTransaction] = []
     for tx in staged:
         if tx.status == TxStatus.MERGED_AUTO or tx.is_locked_by_user:
             continue
-        if tx.category not in {"Misc / Uncategorized", "Travel & Lodging"}:
+        if tx.tx_type == TxType.TRANSFER_INTERNAL:
             continue
-        scanned += 1
-        new_cat = detect_category(tx.merchant_canonical, tx.notes, categories)
+        if scope == "misc" and tx.category not in {"Misc / Uncategorized", "Travel & Lodging"}:
+            continue
+        candidates.append(tx)
+
+    scanned = len(candidates)
+    resolved_by_tx: dict[str, str] = {}
+    pending_by_key: dict[str, ClassificationItem] = {}
+    txs_by_key: dict[str, list[StagedTransaction]] = {}
+
+    for tx in candidates:
+        rule_cat = match_exact_merchant_rule(tx.merchant_canonical, categories)
+        if rule_cat is not None:
+            resolved_by_tx[tx.tx_id] = rule_cat
+            continue
+        m_key = normalize_merchant_key(tx.merchant_canonical)
+        if not m_key:
+            continue
+        txs_by_key.setdefault(m_key, []).append(tx)
+        pending_by_key.setdefault(
+            m_key,
+            ClassificationItem(
+                key=m_key,
+                merchant=tx.merchant_canonical,
+                amount_inr=tx.amount_net,
+                context=tx.notes,
+            ),
+        )
+
+    engine = "fallback"
+    tokens_in = 0
+    est_cost_usd = 0.0
+    if pending_by_key and classifier is not None:
+        try:
+            outcome = classifier.classify_batch(list(pending_by_key.values()), categories)
+            engine = outcome.engine
+            tokens_in = outcome.tokens_in
+            est_cost_usd = outcome.est_cost_usd
+            for m_key, cat_name in outcome.categories.items():
+                for tx in txs_by_key.get(m_key, []):
+                    resolved_by_tx[tx.tx_id] = cat_name
+        except Exception as exc:
+            engine = f"fallback:{type(exc).__name__}"
+            log_event(
+                logger,
+                "recategorize_classifier_fallback",
+                level="WARNING",
+                error=str(exc)[:200],
+            )
+            for tx in candidates:
+                if tx.tx_id not in resolved_by_tx:
+                    resolved_by_tx[tx.tx_id] = detect_category(
+                        tx.merchant_canonical, tx.notes, categories
+                    )
+    else:
+        for tx in candidates:
+            if tx.tx_id not in resolved_by_tx:
+                resolved_by_tx[tx.tx_id] = detect_category(
+                    tx.merchant_canonical, tx.notes, categories
+                )
+
+    updates: list[StagedTransaction] = []
+    by_category: dict[str, int] = {}
+    for tx in candidates:
+        new_cat = resolved_by_tx.get(tx.tx_id, tx.category)
         if tx.category == "Travel & Lodging" and new_cat == "Misc / Uncategorized":
             new_cat = "Lodging"
         if new_cat != tx.category:
@@ -282,14 +389,23 @@ def recategorize_misc_expenses(
             timestamp_ist=now_str,
             component="expense-api",
             action="RECATEGORIZE_MISC",
+            gemini_tokens_in=tokens_in,
+            est_cost_usd=est_cost_usd,
             status="OK",
-            details=f"by={member_id} scanned={scanned} updated={len(updates)} counts={by_category}",
+            details=(
+                f"by={member_id} scope={scope} engine={engine} scanned={scanned} "
+                f"unique_merchants={len(pending_by_key)} updated={len(updates)} counts={by_category}"
+            ),
         )
     )
     return RecategorizeResponse(
         scanned=scanned,
         updated=len(updates),
         by_category=by_category,
+        engine=engine,
+        unique_merchants=len(pending_by_key),
+        tokens_in=tokens_in,
+        est_cost_usd=est_cost_usd,
     )
 
 
@@ -425,6 +541,34 @@ def patch_expense(
             },
         ) from exc
 
+    propagated_past = 0
+    rule_saved = False
+    if (
+        patch.apply_to_merchant
+        and patch.category is not None
+        and patch.category != current.category
+        and is_propagatable_merchant(updated.merchant_canonical)
+    ):
+        rule_saved = repo.upsert_merchant_category_rule(
+            updated.merchant_canonical, updated.category
+        )
+        target_key = normalize_merchant_key(updated.merchant_canonical)
+        sibling_updates: list[StagedTransaction] = []
+        for other in repo.list_staged_transactions():
+            if other.tx_id == tx_id or other.status == TxStatus.MERGED_AUTO:
+                continue
+            if (
+                normalize_merchant_key(other.merchant_canonical) == target_key
+                and other.category != updated.category
+            ):
+                other.category = updated.category
+                other.is_locked_by_user = True
+                other.updated_at_ist = now_str
+                sibling_updates.append(other)
+        if sibling_updates:
+            repo.update_staged_transactions_batch(sibling_updates)
+            propagated_past = len(sibling_updates)
+
     repo.append_audit_log(
         AuditLogEntry(
             log_id=f"aud-{uuid.uuid4().hex[:10]}",
@@ -433,7 +577,10 @@ def patch_expense(
             action="USER_PATCH",
             tx_id=tx_id,
             status="OK",
-            details=f"by={member_id} status={updated.status.value}",
+            details=(
+                f"by={member_id} status={updated.status.value} "
+                f"propagated_past={propagated_past} rule_saved={rule_saved}"
+            ),
         )
     )
     return updated

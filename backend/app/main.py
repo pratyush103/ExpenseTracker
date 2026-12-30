@@ -14,6 +14,7 @@ from app.repositories.drive_repo import (
 from app.repositories.memory_repo import InMemoryExpenseRepository
 from app.repositories.sheets_repo import GoogleSheetsRepository
 from app.routers import expenses, ingest, metadata, ota, summary
+from app.services.decision_classifier import CategoryClassifierProtocol, GeminiDecisionClassifier
 from app.services.gemini_extractor import GeminiExtractorProtocol, GeminiInteractionsExtractor
 
 
@@ -22,6 +23,7 @@ def create_app(
     repo: BaseExpenseRepository | None = None,
     drive: BaseDriveRepository | None = None,
     gemini: GeminiExtractorProtocol | None = None,
+    classifier: CategoryClassifierProtocol | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     app = FastAPI(
@@ -51,10 +53,17 @@ def create_app(
             model=cfg.gemini_model,
         )
 
+    if classifier is None and cfg.gemini_api_key:
+        classifier = GeminiDecisionClassifier(
+            api_key=cfg.gemini_api_key,
+            model=cfg.gemini_decision_model,
+        )
+
     app.state.settings = cfg
     app.state.repo = repo
     app.state.drive = drive
     app.state.gemini = gemini
+    app.state.classifier = classifier
 
     if settings is not None:
         app.dependency_overrides[get_settings] = lambda: cfg
@@ -72,6 +81,7 @@ def create_app(
             "environment": cfg.environment,
             "storage_backend": cfg.storage_backend,
             "gemini_model": cfg.gemini_model,
+            "decision_model": cfg.gemini_decision_model,
         }
 
     return app

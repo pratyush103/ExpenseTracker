@@ -25,6 +25,7 @@ from app.models.schemas import (
     TxType,
 )
 from app.repositories import BaseExpenseRepository, ConflictError
+from app.services.decision_classifier import is_propagatable_merchant, normalize_merchant_key
 
 
 def _parse_bool(val: Any) -> bool:
@@ -215,6 +216,58 @@ class GoogleSheetsRepository(BaseExpenseRepository):
             )
         self._categories_cache = (now + self.cache_ttl_seconds, records)
         return records
+
+    def upsert_merchant_category_rule(self, merchant_key: str, category_name: str) -> bool:
+        key = normalize_merchant_key(merchant_key)
+        if not is_propagatable_merchant(key):
+            return False
+        rows = self._get_rows("'07_Categories_And_Rules'!A2:G")
+        target_name = category_name.strip().lower()
+        target_row_idx: int | None = None
+        for idx, r in enumerate(rows, start=2):
+            if len(r) > 1 and str(r[1]).strip().lower() == target_name:
+                target_row_idx = idx
+                break
+        if target_row_idx is None:
+            return False
+
+        updates: list[dict[str, Any]] = []
+        for idx, r in enumerate(rows, start=2):
+            if not r or not r[0]:
+                continue
+            r = r + [""] * (7 - len(r))
+            keywords = _split_csv(r[5])
+            if idx == target_row_idx:
+                if not any(normalize_merchant_key(kw) == key for kw in keywords):
+                    keywords.append(key)
+                    updates.append(
+                        {
+                            "range": f"'07_Categories_And_Rules'!F{idx}",
+                            "values": [[",".join(keywords)]],
+                        }
+                    )
+            else:
+                filtered = [kw for kw in keywords if normalize_merchant_key(kw) != key]
+                if len(filtered) != len(keywords):
+                    updates.append(
+                        {
+                            "range": f"'07_Categories_And_Rules'!F{idx}",
+                            "values": [[",".join(filtered)]],
+                        }
+                    )
+
+        if updates:
+            self._exec_with_retry(
+                lambda: self._sheets.spreadsheets()
+                .values()
+                .batchUpdate(
+                    spreadsheetId=self.spreadsheet_id,
+                    body={"valueInputOption": "USER_ENTERED", "data": updates},
+                )
+                .execute()
+            )
+            self._categories_cache = None
+        return True
 
     def _raw_to_row(self, e: RawEventRecord) -> list[Any]:
         return [

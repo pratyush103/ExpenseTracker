@@ -40,6 +40,9 @@ class BaseExpenseRepository(ABC):
     def get_categories(self) -> list[CategoryRecord]: ...
 
     @abstractmethod
+    def upsert_merchant_category_rule(self, merchant_key: str, category_name: str) -> bool: ...
+
+    @abstractmethod
     def find_raw_event_by_hash(self, payload_sha256: str) -> RawEventRecord | None: ...
 
     @abstractmethod

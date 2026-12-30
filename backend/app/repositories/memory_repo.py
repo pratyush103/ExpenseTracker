@@ -14,6 +14,7 @@ from app.models.schemas import (
     StoredExtractedItem,
 )
 from app.repositories import BaseExpenseRepository, ConflictError
+from app.services.decision_classifier import is_propagatable_merchant, normalize_merchant_key
 
 
 def default_accounts() -> list[AccountRecord]:
@@ -282,6 +283,28 @@ class InMemoryExpenseRepository(BaseExpenseRepository):
     def get_categories(self) -> list[CategoryRecord]:
         with self._lock:
             return [c.model_copy(deep=True) for c in self.categories]
+
+    def upsert_merchant_category_rule(self, merchant_key: str, category_name: str) -> bool:
+        key = normalize_merchant_key(merchant_key)
+        if not is_propagatable_merchant(key):
+            return False
+        target_name = category_name.strip().lower()
+        with self._lock:
+            target_cat = next(
+                (c for c in self.categories if c.category_name.strip().lower() == target_name),
+                None,
+            )
+            if target_cat is None:
+                return False
+            for cat in self.categories:
+                if cat.category_id == target_cat.category_id:
+                    if not any(normalize_merchant_key(kw) == key for kw in cat.merchant_keywords):
+                        cat.merchant_keywords.append(key)
+                else:
+                    cat.merchant_keywords = [
+                        kw for kw in cat.merchant_keywords if normalize_merchant_key(kw) != key
+                    ]
+            return True
 
     def find_raw_event_by_hash(self, payload_sha256: str) -> RawEventRecord | None:
         with self._lock:

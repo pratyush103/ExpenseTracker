@@ -25,6 +25,12 @@ from app.models.schemas import (
 )
 from app.repositories import BaseExpenseRepository
 from app.repositories.drive_repo import BaseDriveRepository
+from app.services.decision_classifier import (
+    CategoryClassifierProtocol,
+    ClassificationItem,
+    match_exact_merchant_rule,
+    normalize_merchant_key,
+)
 from app.services.gemini_extractor import GeminiExtractorProtocol
 from app.services.reconciliation import compute_payload_sha256
 from app.services.tier1_parser import (
@@ -61,12 +67,80 @@ class IngestService:
         repo: BaseExpenseRepository,
         drive: BaseDriveRepository,
         gemini: GeminiExtractorProtocol | None = None,
+        classifier: CategoryClassifierProtocol | None = None,
         members: dict[str, str] | None = None,
     ) -> None:
         self.repo = repo
         self.drive = drive
         self.gemini = gemini
+        self.classifier = classifier
         self.members = members or {"p1": "Pratyush", "p2": "Utkarsh", "p3": "Dipashri"}
+
+    def _classify_staged_items(
+        self,
+        staged_txs: list[StagedTransaction],
+        stored_items: list[StoredExtractedItem],
+        previews: list[TxPreview],
+        categories,
+        explicit_category_tx_ids: set[str] | None = None,
+    ) -> tuple[int, float]:
+        """Apply exact user-learned merchant rules first, then gemini-decision-2 in one batch."""
+        if not staged_txs:
+            return 0, 0.0
+
+        skip_ids = explicit_category_tx_ids or set()
+        pending_by_key: dict[str, ClassificationItem] = {}
+        txs_by_key: dict[str, list[StagedTransaction]] = {}
+        item_by_tx_id = {tx.tx_id: idx for idx, tx in enumerate(staged_txs)}
+        preview_by_tx_id = {p.tx_id: p for p in previews}
+
+        def _apply_category(tx: StagedTransaction, cat_name: str) -> None:
+            tx.category = cat_name
+            pos = item_by_tx_id.get(tx.tx_id)
+            if pos is not None and pos < len(stored_items):
+                stored_items[pos].category = cat_name
+            prev = preview_by_tx_id.get(tx.tx_id)
+            if prev is not None:
+                prev.category = cat_name
+
+        for tx in staged_txs:
+            if tx.tx_id in skip_ids or tx.tx_type == TxType.TRANSFER_INTERNAL:
+                continue
+            rule_cat = match_exact_merchant_rule(tx.merchant_canonical, categories)
+            if rule_cat is not None:
+                _apply_category(tx, rule_cat)
+                continue
+            if self.classifier is None:
+                continue
+            m_key = normalize_merchant_key(tx.merchant_canonical)
+            if not m_key:
+                continue
+            txs_by_key.setdefault(m_key, []).append(tx)
+            if m_key not in pending_by_key:
+                pending_by_key[m_key] = ClassificationItem(
+                    key=m_key,
+                    merchant=tx.merchant_canonical,
+                    amount_inr=tx.amount_net,
+                    context=tx.notes,
+                )
+
+        if not pending_by_key or self.classifier is None:
+            return 0, 0.0
+
+        try:
+            outcome = self.classifier.classify_batch(list(pending_by_key.values()), categories)
+            for m_key, cat_name in outcome.categories.items():
+                for tx in txs_by_key.get(m_key, []):
+                    _apply_category(tx, cat_name)
+            return outcome.tokens_in, outcome.est_cost_usd
+        except Exception as exc:
+            log_event(
+                logger,
+                "decision_classifier_fallback",
+                level="WARNING",
+                error=str(exc)[:200],
+            )
+            return 0, 0.0
 
     def _prepare_single(
         self,
@@ -487,6 +561,18 @@ class IngestService:
             new_accounts=new_accounts,
         )
 
+        explicit_cat_ids = (
+            {t.tx_id for t in staged_txs}
+            if request.source_channel == SourceChannel.QUICK_CASH and request.category_hint
+            else set()
+        )
+        cls_tokens, cls_cost = self._classify_staged_items(
+            staged_txs, stored_items, previews, categories, explicit_cat_ids
+        )
+        if cls_tokens or cls_cost:
+            audit.gemini_tokens_in += cls_tokens
+            audit.est_cost_usd = round(audit.est_cost_usd + cls_cost, 6)
+
         # Single append per tab — zero redundant update_raw_event write!
         if new_accounts:
             self.repo.append_accounts_batch(new_accounts)
@@ -548,6 +634,7 @@ class IngestService:
         all_staged: list[StagedTransaction] = []
         all_audits: list[AuditLogEntry] = []
         all_previews: list[TxPreview] = []
+        explicit_cat_ids: set[str] = set()
 
         processed = 0
         skipped_dups = 0
@@ -579,6 +666,8 @@ class IngestService:
             all_staged.extend(staged_txs)
             all_audits.append(audit)
             all_previews.extend(previews)
+            if req.source_channel == SourceChannel.QUICK_CASH and req.category_hint:
+                explicit_cat_ids.update(t.tx_id for t in staged_txs)
 
             if dedup_outcome == "SKIPPED_EXACT_DUP":
                 skipped_dups += 1
@@ -592,6 +681,14 @@ class IngestService:
                 processed += 1
                 if clarification_needed:
                     needs_review += 1
+
+        if all_staged:
+            cls_tokens, cls_cost = self._classify_staged_items(
+                all_staged, all_items, all_previews, categories, explicit_cat_ids
+            )
+            if (cls_tokens or cls_cost) and all_audits:
+                all_audits[0].gemini_tokens_in += cls_tokens
+                all_audits[0].est_cost_usd = round(all_audits[0].est_cost_usd + cls_cost, 6)
 
         if new_accounts:
             self.repo.append_accounts_batch(new_accounts)

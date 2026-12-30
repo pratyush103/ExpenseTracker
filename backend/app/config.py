@@ -22,6 +22,7 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_decision_model: str = "gemini-decision-2"
 
     # Family business members (p1=Pratyush, p2=Utkarsh, p3=Dipashri)
     members_json: str = '{"p1":"Pratyush","p2":"Utkarsh","p3":"Dipashri"}'
