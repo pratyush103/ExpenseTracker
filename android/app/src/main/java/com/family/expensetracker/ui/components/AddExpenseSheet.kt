@@ -34,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -135,6 +136,7 @@ fun AddExpenseSheet(
     var cameraFileName by remember { mutableStateOf("") }
     var payer by remember { mutableStateOf(defaultMemberId) }
     var note by remember { mutableStateOf("") }
+    var deduplicateUpfront by remember { mutableStateOf(true) }
     var isUploading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf("") }
 
@@ -226,6 +228,28 @@ fun AddExpenseSheet(
                         }
                     }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Link to matching SMS",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = "Links document to an existing matching SMS instead of creating a duplicate",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = deduplicateUpfront,
+                            onCheckedChange = { deduplicateUpfront = it },
+                        )
+                    }
+
                     if (errorText.isNotBlank()) {
                         Text(
                             text = errorText,
@@ -278,6 +302,7 @@ fun AddExpenseSheet(
                                                         payerHint = payer,
                                                         noteOverride = note.trim().ifBlank { null },
                                                         timestampIst = ts,
+                                                        deduplicateUpfront = deduplicateUpfront,
                                                     )
                                                 )
                                             }

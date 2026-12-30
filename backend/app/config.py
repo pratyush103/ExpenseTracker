@@ -47,18 +47,17 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 14
-    ota_latest_version_name: str = "1.2.2"
+    ota_latest_version_code: int = 15
+    ota_latest_version_name: str = "1.2.3"
     ota_download_url: str = (
-        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.2.2-test.1/app-release.apk"
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.2.3-test.1/app-release.apk"
     )
-    ota_sha256: str = "62c4b2e33f9aa166763355cb68ba0c88dce5e237ec1dbcd33cb87ca68863e2d7"
+    ota_sha256: str = "715334da30e3a4e37eb1d77e0b7714b53ba8306241e3916c3dc4adb8166ba268"
     ota_release_notes: str = (
-        "Added '+' FAB menu (Cash Expense or Add Receipt via Files/Gallery or Camera), "
-        "View Document button on both Uploads & Transaction cards, multi-receipt single-image "
-        "extraction & reconciliation guard, Drive webhook/GCS persistence support, Date Range "
-        "Picker next to FY/Month chips, Back button returns from Settings, and collapsible "
-        "Backend Connection fields with ticks + Edit Credentials/Open Sheet side-by-side."
+        "Added upfront deduplication ('Link to matching SMS' toggle — links uploaded bills/PDFs "
+        "to existing matching SMS transactions & enriches GST breakdown without creating "
+        "duplicates) and Supporting Documents section in transaction modal with 'Attach "
+        "Supporting Document' (Choose File/Gallery or Take Photo)."
     )
 
     # Limits

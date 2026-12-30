@@ -54,6 +54,7 @@ async def ingest_expense(
             file_b64 = base64.b64encode(data).decode("ascii")
 
         amt_raw = form.get("amount_hint")
+        dedup_raw = str(form.get("deduplicate_upfront", "true")).strip().lower()
         payload = IngestRequest(
             source_channel=SourceChannel(channel_raw),
             raw_text=str(form.get("raw_text", "")),
@@ -67,6 +68,7 @@ async def ingest_expense(
             file_name=file_name,
             mime_type=mime_type,
             file_base64=file_b64,
+            deduplicate_upfront=dedup_raw not in {"false", "0", "no"},
         )
     else:
         body = await http_request.json()

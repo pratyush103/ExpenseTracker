@@ -32,7 +32,11 @@ from app.services.decision_classifier import (
     normalize_merchant_key,
 )
 from app.services.gemini_extractor import GeminiExtractorProtocol
-from app.services.reconciliation import compute_payload_sha256
+from app.services.reconciliation import (
+    compute_payload_sha256,
+    find_matching_transaction_for_receipt,
+    merge_transactions,
+)
 from app.services.tier1_parser import (
     bind_cash_account,
     build_auto_account,
@@ -577,14 +581,55 @@ class IngestService:
             audit.gemini_tokens_in += cls_tokens
             audit.est_cost_usd = round(audit.est_cost_usd + cls_cost, 6)
 
+        merged_to_update: list[StagedTransaction] = []
+        new_to_append: list[StagedTransaction] = staged_txs
+        final_tx_ids: list[str] = [t.tx_id for t in staged_txs]
+
+        if (
+            request.deduplicate_upfront
+            and request.source_channel
+            in {SourceChannel.SHARE_IMAGE, SourceChannel.SHARE_PDF, SourceChannel.SHARE_TEXT}
+            and staged_txs
+            and dedup_outcome == "NONE"
+        ):
+            existing_txs = self.repo.list_staged_transactions()
+            claimed_ids: set[str] = set()
+            merged_to_update = []
+            new_to_append = []
+            final_tx_ids = []
+            for cand in staged_txs:
+                match = find_matching_transaction_for_receipt(
+                    cand, existing_txs, exclude_tx_ids=claimed_ids
+                )
+                if match is not None:
+                    claimed_ids.add(match.tx_id)
+                    merged = merge_transactions(match, cand)
+                    merged_to_update.append(merged)
+                    final_tx_ids.append(merged.tx_id)
+                else:
+                    new_to_append.append(cand)
+                    final_tx_ids.append(cand.tx_id)
+
+            if merged_to_update:
+                dedup_outcome = "LINKED_EXISTING_TX" if not new_to_append else "PARTIAL_LINKED"
+                audit.dedup_outcome = dedup_outcome
+                audit.tx_id = ",".join(final_tx_ids)
+                clarification_needed = any(
+                    t.status == TxStatus.PENDING_CLARIFICATION for t in new_to_append
+                )
+                if not clarification_needed:
+                    clarification_reason = ""
+
         # Single append per tab — zero redundant update_raw_event write!
         if new_accounts:
             self.repo.append_accounts_batch(new_accounts)
         self.repo.append_raw_event(raw_event)
         if stored_items:
             self.repo.append_extracted_items(stored_items)
-        if staged_txs:
-            self.repo.append_staged_transactions_batch(staged_txs)
+        if merged_to_update:
+            self.repo.update_staged_transactions_batch(merged_to_update)
+        if new_to_append:
+            self.repo.append_staged_transactions_batch(new_to_append)
         self.repo.append_audit_log(audit)
 
         if dedup_outcome == "FAILED":
@@ -594,7 +639,7 @@ class IngestService:
             logger,
             "ingest_completed",
             raw_event_id=raw_event.raw_event_id,
-            tx_id=",".join(t.tx_id for t in staged_txs),
+            tx_id=",".join(final_tx_ids),
             dedup_outcome=dedup_outcome,
         )
 
@@ -610,14 +655,18 @@ class IngestService:
             raw_event.status.value
             if dedup_outcome in {"SKIPPED_EXACT_DUP", "SKIPPED_CREDIT", "SKIPPED_NON_EXPENSE"}
             else (
-                TxStatus.PENDING_CLARIFICATION.value
-                if clarification_needed
-                else TxStatus.CONFIRMED.value
+                "LINKED_EXISTING_TX"
+                if dedup_outcome == "LINKED_EXISTING_TX"
+                else (
+                    TxStatus.PENDING_CLARIFICATION.value
+                    if clarification_needed
+                    else TxStatus.CONFIRMED.value
+                )
             )
         )
         return IngestResponse(
             raw_event_id=raw_event.raw_event_id,
-            tx_ids=[t.tx_id for t in staged_txs],
+            tx_ids=final_tx_ids,
             status=status_str,
             clarification_needed=clarification_needed,
             clarification_reason=clarification_reason,

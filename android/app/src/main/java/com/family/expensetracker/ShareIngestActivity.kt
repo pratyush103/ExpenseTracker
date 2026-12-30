@@ -23,6 +23,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,7 @@ class ShareIngestActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 var payer by remember { mutableStateOf(prefs.activeMemberId) }
                 var note by remember { mutableStateOf(sharedText) }
+                var deduplicateUpfront by remember { mutableStateOf(true) }
                 var statusText by remember {
                     mutableStateOf(
                         if (sharedUris.isNotEmpty()) "${sharedUris.size} file(s) ready to upload"
@@ -108,6 +110,28 @@ class ShareIngestActivity : ComponentActivity() {
                                 }
                             }
 
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Link to matching SMS",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Text(
+                                        text = "Links document to an existing matching SMS instead of creating a duplicate",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = deduplicateUpfront,
+                                    onCheckedChange = { deduplicateUpfront = it },
+                                )
+                            }
+
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { finish() },
@@ -131,6 +155,7 @@ class ShareIngestActivity : ComponentActivity() {
                                                             payerHint = payer,
                                                             noteOverride = note.ifBlank { null },
                                                             timestampIst = ts,
+                                                            deduplicateUpfront = deduplicateUpfront,
                                                         )
                                                     )
                                                 } else {
@@ -157,6 +182,7 @@ class ShareIngestActivity : ComponentActivity() {
                                                                 payerHint = payer,
                                                                 noteOverride = note.ifBlank { null },
                                                                 timestampIst = ts,
+                                                                deduplicateUpfront = deduplicateUpfront,
                                                             )
                                                         )
                                                     }

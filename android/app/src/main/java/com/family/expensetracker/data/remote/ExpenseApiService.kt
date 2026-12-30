@@ -71,6 +71,12 @@ interface ExpenseApiService {
     @GET("api/expenses/{txId}")
     suspend fun getExpense(@Path("txId") txId: String): StagedTransactionDto
 
+    @POST("api/expenses/{txId}/documents")
+    suspend fun attachDocument(
+        @Path("txId") txId: String,
+        @Body request: AttachDocumentRequestDto,
+    ): StagedTransactionDto
+
     @PATCH("api/expenses/{txId}")
     suspend fun patchExpense(
         @Path("txId") txId: String,

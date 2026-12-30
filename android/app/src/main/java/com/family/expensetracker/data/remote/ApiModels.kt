@@ -44,6 +44,7 @@ data class IngestRequestDto(
     @SerialName("file_name") val fileName: String? = null,
     @SerialName("mime_type") val mimeType: String? = null,
     @SerialName("file_base64") val fileBase64: String? = null,
+    @SerialName("deduplicate_upfront") val deduplicateUpfront: Boolean = true,
 )
 
 @Serializable
@@ -95,6 +96,24 @@ data class BatchIngestResponseDto(
 )
 
 @Serializable
+data class SupportingDocumentDto(
+    @SerialName("raw_event_id") val rawEventId: String,
+    @SerialName("file_name") val fileName: String = "",
+    @SerialName("source_channel") val sourceChannel: String = "SHARE_IMAGE",
+    @SerialName("received_at_ist") val receivedAtIst: String = "",
+    val url: String = "",
+    val note: String = "",
+)
+
+@Serializable
+data class AttachDocumentRequestDto(
+    @SerialName("file_name") val fileName: String,
+    @SerialName("mime_type") val mimeType: String,
+    @SerialName("file_base64") val fileBase64: String,
+    val note: String = "",
+)
+
+@Serializable
 data class StagedTransactionDto(
     @SerialName("tx_id") val txId: String,
     @SerialName("tx_datetime_ist") val txDatetimeIst: String,
@@ -116,6 +135,7 @@ data class StagedTransactionDto(
     @SerialName("clarification_reason") val clarificationReason: String = "",
     val notes: String = "",
     @SerialName("updated_at_ist") val updatedAtIst: String,
+    @SerialName("supporting_documents") val supportingDocuments: List<SupportingDocumentDto> = emptyList(),
 )
 
 @Serializable

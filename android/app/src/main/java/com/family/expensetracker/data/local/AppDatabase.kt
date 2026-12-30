@@ -10,6 +10,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import android.content.Context
 import kotlinx.coroutines.flow.Flow
 
@@ -31,6 +33,7 @@ data class PendingCaptureEntity(
     val uploaded: Boolean = false,
     val retryCount: Int = 0,
     val isBackfill: Boolean = false,
+    val deduplicateUpfront: Boolean = true,
 )
 
 @Entity(tableName = "cached_accounts")
@@ -128,7 +131,7 @@ interface MetadataDao {
 
 @Database(
     entities = [PendingCaptureEntity::class, CachedAccountEntity::class, CachedCategoryEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -136,6 +139,14 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun metadataDao(): MetadataDao
 
     companion object {
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE pending_captures ADD COLUMN deduplicateUpfront INTEGER NOT NULL DEFAULT 1"
+                )
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -145,7 +156,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "expense_tracker.db",
-                ).fallbackToDestructiveMigration().build().also { instance = it }
+                ).addMigrations(MIGRATION_2_3).fallbackToDestructiveMigration().build().also { instance = it }
             }
     }
 }

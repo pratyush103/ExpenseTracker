@@ -106,6 +106,7 @@ class IngestUploadWorker(
                         fileName = item.fileName,
                         mimeType = item.mimeType,
                         fileBase64 = fileB64,
+                        deduplicateUpfront = item.deduplicateUpfront,
                     )
                 )
                 dao.markUploaded(item.id)

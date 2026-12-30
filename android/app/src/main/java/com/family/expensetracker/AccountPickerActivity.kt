@@ -1,9 +1,14 @@
 package com.family.expensetracker
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Base64
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +32,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material3.AlertDialog
@@ -61,14 +71,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.FileProvider
+import com.family.expensetracker.capture.ImageDownscaler
 import com.family.expensetracker.data.local.AppDatabase
 import com.family.expensetracker.data.local.CachedAccountEntity
 import com.family.expensetracker.data.local.CachedCategoryEntity
 import com.family.expensetracker.data.local.SecurePrefs
 import com.family.expensetracker.data.remote.ApiClientFactory
+import com.family.expensetracker.data.remote.AttachDocumentRequestDto
 import com.family.expensetracker.data.remote.CreateAccountRequestDto
 import com.family.expensetracker.data.remote.ExpensePatchDto
 import com.family.expensetracker.data.remote.StagedTransactionDto
+import com.family.expensetracker.data.remote.SupportingDocumentDto
 import com.family.expensetracker.notification.ClarificationNotifier
 import com.family.expensetracker.ui.components.openPersistedDocument
 import com.family.expensetracker.ui.theme.ExpenseTrackerTheme
@@ -76,6 +90,7 @@ import com.family.expensetracker.ui.theme.LocalChartPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Strips trailing ":ss" from IST timestamps without slicing single-digit hours
@@ -248,6 +263,12 @@ class AccountPickerActivity : ComponentActivity() {
                 var dateTimeDisplay by remember { mutableStateOf(extraDateTime) }
                 var rawContextDisplay by remember { mutableStateOf(extraRawText) }
                 var driveFileUrl by remember { mutableStateOf(extraDriveUrl) }
+                var supportingDocs by remember { mutableStateOf<List<SupportingDocumentDto>>(emptyList()) }
+                var isUploadingDoc by remember { mutableStateOf(false) }
+                var showAttachDialog by remember { mutableStateOf(false) }
+                var cameraDocUri by remember { mutableStateOf<Uri?>(null) }
+                var cameraDocName by remember { mutableStateOf("") }
+                var hasAttachedDoc by remember { mutableStateOf(false) }
                 var amountText by remember { mutableStateOf(extraAmount?.let { "%.2f".format(it) }.orEmpty()) }
                 var category by remember { mutableStateOf(extraCategory.ifBlank { "Misc / Uncategorized" }) }
                 var applyToMerchant by remember { mutableStateOf(true) }
@@ -331,6 +352,7 @@ class AccountPickerActivity : ComponentActivity() {
                                 dateTimeDisplay = match.txDatetimeIst
                                 if (match.notes.isNotBlank()) rawContextDisplay = match.notes
                                 if (match.driveFileUrl.isNotBlank()) driveFileUrl = match.driveFileUrl
+                                supportingDocs = match.supportingDocuments
                                 amountText = "%.2f".format(match.amountNet)
                                 payer = match.payer
                                 category = match.category
@@ -347,6 +369,81 @@ class AccountPickerActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(txId) { loadTx() }
+
+                fun uploadSupportingUri(uri: Uri, fallbackName: String) {
+                    val currentTx = tx ?: run {
+                        errorText = "Transaction is still loading — try again in a moment."
+                        return
+                    }
+                    isUploadingDoc = true
+                    errorText = ""
+                    scope.launch {
+                        val res = runCatching {
+                            withContext(Dispatchers.IO) {
+                                val api = ApiClientFactory.create(applicationContext)
+                                    ?: error("API not configured")
+                                val displayName = runCatching {
+                                    contentResolver.query(
+                                        uri,
+                                        arrayOf(OpenableColumns.DISPLAY_NAME),
+                                        null,
+                                        null,
+                                        null,
+                                    )?.use { cursor ->
+                                        if (cursor.moveToFirst()) {
+                                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                            if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+                                        } else null
+                                    }
+                                }.getOrNull() ?: fallbackName
+                                val resolvedMime = contentResolver.getType(uri).orEmpty()
+                                val isPdf = resolvedMime.contains("pdf", ignoreCase = true) ||
+                                    displayName.endsWith(".pdf", ignoreCase = true)
+                                val bytes = if (isPdf) {
+                                    contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                        ?: error("Could not read PDF file")
+                                } else {
+                                    ImageDownscaler.downscaleToJpegBytes(applicationContext, uri)
+                                }
+                                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                                api.attachDocument(
+                                    txId = currentTx.txId,
+                                    request = AttachDocumentRequestDto(
+                                        fileName = displayName,
+                                        mimeType = if (isPdf) "application/pdf" else "image/jpeg",
+                                        fileBase64 = b64,
+                                    ),
+                                )
+                            }
+                        }
+                        res.onSuccess { updatedTx ->
+                            tx = updatedTx
+                            if (updatedTx.driveFileUrl.isNotBlank()) driveFileUrl = updatedTx.driveFileUrl
+                            supportingDocs = updatedTx.supportingDocuments
+                            hasAttachedDoc = true
+                        }.onFailure { err ->
+                            errorText = "Attach failed: ${err.message ?: "Network error"}"
+                        }
+                        isUploadingDoc = false
+                    }
+                }
+
+                val attachFileLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        uploadSupportingUri(uri, "supporting_doc")
+                    }
+                }
+
+                val attachCameraLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.TakePicture()
+                ) { success ->
+                    val uri = cameraDocUri
+                    if (success && uri != null) {
+                        uploadSupportingUri(uri, cameraDocName.ifBlank { "supporting_photo.jpg" })
+                    }
+                }
 
                 Box(
                     modifier = Modifier.fillMaxSize().padding(20.dp).imePadding(),
@@ -478,28 +575,96 @@ class AccountPickerActivity : ComponentActivity() {
                                 }
                             }
 
-                            if (driveFileUrl.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            openPersistedDocument(
-                                                applicationContext,
-                                                driveFileUrl,
-                                                merchantDisplay.ifBlank { "receipt" },
-                                            ).onFailure { err ->
-                                                errorText = "Could not open document: ${err.message}"
+                            val docsToShow = if (supportingDocs.isNotEmpty()) {
+                                supportingDocs
+                            } else if (driveFileUrl.isNotBlank()) {
+                                listOf(
+                                    SupportingDocumentDto(
+                                        rawEventId = txId,
+                                        fileName = "Uploaded Document",
+                                        sourceChannel = "SHARE_IMAGE",
+                                        url = driveFileUrl,
+                                    )
+                                )
+                            } else {
+                                emptyList()
+                            }
+
+                            if (docsToShow.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Supporting Documents (${docsToShow.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                    docsToShow.forEach { doc ->
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (doc.sourceChannel.contains("PDF", ignoreCase = true)) {
+                                                        Icons.Default.PictureAsPdf
+                                                    } else {
+                                                        Icons.Default.Description
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Text(
+                                                    text = doc.fileName.ifBlank { "Uploaded Document" },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                TextButton(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            openPersistedDocument(
+                                                                applicationContext,
+                                                                doc.url,
+                                                                doc.fileName.ifBlank { merchantDisplay.ifBlank { "receipt" } },
+                                                            ).onFailure { err ->
+                                                                errorText = "Could not open document: ${err.message}"
+                                                            }
+                                                        }
+                                                    },
+                                                ) { Text("View") }
                                             }
                                         }
-                                    },
+                                    }
+                                }
+                            }
+
+                            if (tx != null) {
+                                OutlinedButton(
+                                    onClick = { showAttachDialog = true },
+                                    enabled = !isUploadingDoc && !isSaving,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ReceiptLong,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("View Uploaded Document")
+                                    if (isUploadingDoc) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Uploading Document…")
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.AttachFile,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Attach Supporting Document")
+                                    }
                                 }
                             }
 
@@ -754,8 +919,19 @@ class AccountPickerActivity : ComponentActivity() {
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
-                                    onClick = { finish() },
-                                    enabled = !isSaving,
+                                    onClick = {
+                                        if (hasAttachedDoc) {
+                                            setResult(
+                                                RESULT_OK,
+                                                Intent().apply {
+                                                    putExtra(RESULT_ACTION, "edit")
+                                                    putExtra(RESULT_TX_ID, txId)
+                                                },
+                                            )
+                                        }
+                                        finish()
+                                    },
+                                    enabled = !isSaving && !isUploadingDoc,
                                     modifier = Modifier.weight(1f),
                                 ) { Text("Cancel") }
 
@@ -884,6 +1060,69 @@ class AccountPickerActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+
+                    if (showAttachDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showAttachDialog = false },
+                            title = { Text("Attach Supporting Document") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Add a receipt photo, bill, or PDF invoice to this transaction for tax record-keeping.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Button(
+                                        onClick = {
+                                            showAttachDialog = false
+                                            attachFileLauncher.launch(arrayOf("image/*", "application/pdf"))
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.FolderOpen,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Choose File / Gallery")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            showAttachDialog = false
+                                            runCatching {
+                                                val camDir = File(cacheDir, "camera").apply { mkdirs() }
+                                                val fname = "doc-${System.currentTimeMillis()}.jpg"
+                                                val outFile = File(camDir, fname)
+                                                val uri = FileProvider.getUriForFile(
+                                                    applicationContext,
+                                                    "${packageName}.fileprovider",
+                                                    outFile,
+                                                )
+                                                cameraDocName = fname
+                                                cameraDocUri = uri
+                                                attachCameraLauncher.launch(uri)
+                                            }.onFailure { err ->
+                                                errorText = "Could not open camera: ${err.message}"
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CameraAlt,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Take Photo")
+                                    }
+                                }
+                            },
+                            confirmButton = {},
+                            dismissButton = {
+                                TextButton(onClick = { showAttachDialog = false }) { Text("Cancel") }
+                            },
+                        )
                     }
 
                     if (showIgnoreDialog && tx != null) {

@@ -139,6 +139,16 @@ def merge_transactions(target: StagedTransaction, incoming: StagedTransaction) -
                 merged.payment_mode = incoming.payment_mode
             if incoming.account_id and not merged.account_id:
                 merged.account_id = incoming.account_id
+            if target_is_bank and not incoming_is_bank and incoming.tax_amount > 0 and merged.tax_amount == 0:
+                waived = compute_waived_total(incoming)
+                if (
+                    _amounts_match(merged.amount_net, incoming.amount_net)
+                    or _amounts_match(merged.amount_net, incoming.amount_gross)
+                    or (waived is not None and _amounts_match(merged.amount_net, waived))
+                ):
+                    merged.tax_amount = incoming.tax_amount
+                    if incoming.amount_subtotal > 0:
+                        merged.amount_subtotal = incoming.amount_subtotal
 
     # If merged now has both payment_mode and account_id, auto-clear pending clarification.
     if merged.payment_mode and merged.account_id:
@@ -146,6 +156,65 @@ def merge_transactions(target: StagedTransaction, incoming: StagedTransaction) -
         merged.clarification_reason = ""
     merged.updated_at_ist = format_ist()
     return merged
+
+
+def find_matching_transaction_for_receipt(
+    cand: StagedTransaction,
+    existing_txs: list[StagedTransaction],
+    exclude_tx_ids: set[str] | None = None,
+) -> StagedTransaction | None:
+    """Upfront deduplication: match an incoming uploaded receipt/PDF to an existing SMS/tx."""
+    dt_cand = _parse_dt(cand.tx_datetime_ist)
+    if dt_cand is None:
+        return None
+    excluded = exclude_tx_ids or set()
+    waived = compute_waived_total(cand)
+    cand_day = cand.tx_datetime_ist[:10]
+
+    best: tuple[tuple[int, int, int, float], StagedTransaction] | None = None
+    for existing in existing_txs:
+        if existing.status == TxStatus.MERGED_AUTO or existing.tx_id in excluded:
+            continue
+        if set(cand.merged_raw_event_ids) & set(existing.merged_raw_event_ids):
+            continue
+        if is_multi_ticket_distinct(cand, existing):
+            continue
+
+        dt_ex = _parse_dt(existing.tx_datetime_ist)
+        if dt_ex is None:
+            continue
+
+        amount_ok = (
+            _amounts_match(existing.amount_net, cand.amount_net)
+            or _amounts_match(existing.amount_net, cand.amount_gross)
+            or (waived is not None and _amounts_match(existing.amount_net, waived))
+        )
+        if not amount_ok:
+            continue
+
+        delta_minutes = abs((dt_cand - dt_ex).total_seconds()) / 60.0
+        merchant_overlap = bool(_tokens(cand.merchant_canonical) & _tokens(existing.merchant_canonical))
+        same_day_bank = cand_day == existing.tx_datetime_ist[:10] and _is_bank_alert(existing)
+
+        time_ok = (
+            delta_minutes <= 30.0
+            or (merchant_overlap and delta_minutes <= 1440.0)
+            or same_day_bank
+        )
+        if not time_ok:
+            continue
+
+        # Lower tuple wins: prefer unattached -> bank alert -> merchant overlap -> closest timestamp
+        score = (
+            0 if not existing.drive_file_url else 1,
+            0 if _is_bank_alert(existing) else 1,
+            0 if merchant_overlap else 1,
+            delta_minutes,
+        )
+        if best is None or score < best[0]:
+            best = (score, existing)
+
+    return best[1] if best is not None else None
 
 
 @dataclass

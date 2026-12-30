@@ -413,8 +413,8 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 14
-    assert data["version_name"] == "1.2.2"
+    assert data["version_code"] == 15
+    assert data["version_name"] == "1.2.3"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
 
@@ -1857,3 +1857,109 @@ def test_date_range_multi_receipt_upload_webhook_and_file_stream():
         assert url == "https://drive.google.com/file/d/drv-123/view"
         assert post_mock.call_args.kwargs["json"]["folder_id"] == "folder-1"
         assert post_mock.call_args.kwargs["json"]["secret"] == "s3cr3t"
+
+
+def test_upfront_dedup_links_receipt_to_sms_and_attach_supporting_documents():
+    # 1. Start with an existing confirmed bank SMS transaction
+    receipt_match = GeminiExtractionResult(
+        expenses=[
+            ExtractedExpenseItem(
+                tx_datetime_ist="2026-12-28 20:30:00",
+                merchant_raw="SPICE GARDEN RESTAURANT",
+                merchant_canonical="Spice Garden",
+                category="Dining & Food",
+                amount_subtotal=1000.0,
+                tax_amount=50.0,
+                amount_gross=1050.0,
+                amount_net=1050.0,
+                payment_mode=None,
+                account_id=None,
+                tx_type=TxType.EXPENSE,
+            )
+        ]
+    )
+    client, repo, _ = _make_client(gemini=FakeGeminiExtractor(receipt_match))
+    h = {"Authorization": "Bearer tok-p1"}
+
+    r_sms = client.post(
+        "/api/ingest",
+        headers=h,
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "AD-HDFCBK",
+            "raw_text": "Rs.1050.00 debited from A/c XX1234 to SPICE GARDEN on 28-12-26 20:32:00.",
+            "timestamp_ist": "2026-12-28 20:32:00",
+        },
+    )
+    assert r_sms.status_code == 200
+    sms_tx_id = r_sms.json()["tx_ids"][0]
+    assert len(repo.list_staged_transactions()) == 1
+
+    # 2. Upload matching receipt with deduplicate_upfront=True -> links onto SMS tx (still 1 row!)
+    r_up = client.post(
+        "/api/ingest",
+        headers=h,
+        json={
+            "source_channel": "SHARE_IMAGE",
+            "file_name": "spice_garden_bill.jpg",
+            "mime_type": "image/jpeg",
+            "file_base64": base64.b64encode(b"spice-bill-bytes-1").decode("ascii"),
+            "timestamp_ist": "2026-12-28 20:35:00",
+            "deduplicate_upfront": True,
+        },
+    )
+    assert r_up.status_code == 200
+    assert r_up.json()["dedup_outcome"] == "LINKED_EXISTING_TX"
+    assert r_up.json()["status"] == "LINKED_EXISTING_TX"
+    assert r_up.json()["tx_ids"] == [sms_tx_id]
+    assert r_up.json()["clarification_needed"] is False
+    assert len(repo.list_staged_transactions()) == 1
+
+    linked_tx = client.get(f"/api/expenses/{sms_tx_id}", headers=h).json()
+    assert linked_tx["drive_file_url"].startswith("https://drive.google.com/")
+    assert linked_tx["tax_amount"] == 50.0
+    assert linked_tx["amount_subtotal"] == 1000.0
+    assert len(linked_tx["supporting_documents"]) == 1
+    assert linked_tx["supporting_documents"][0]["file_name"] == "spice_garden_bill.jpg"
+
+    # 3. Upload same receipt (different bytes) with deduplicate_upfront=False -> creates separate row!
+    r_dup = client.post(
+        "/api/ingest",
+        headers=h,
+        json={
+            "source_channel": "SHARE_IMAGE",
+            "file_name": "spice_garden_copy.jpg",
+            "mime_type": "image/jpeg",
+            "file_base64": base64.b64encode(b"spice-bill-bytes-2").decode("ascii"),
+            "timestamp_ist": "2026-12-28 20:35:00",
+            "deduplicate_upfront": False,
+        },
+    )
+    assert r_dup.status_code == 200
+    assert r_dup.json()["dedup_outcome"] == "NONE"
+    assert r_dup.json()["tx_ids"][0] != sms_tx_id
+    assert len(repo.list_staged_transactions()) == 2
+
+    # 4. Attach supporting PDF document directly to the SMS tx (no Gemini call)
+    r_att = client.post(
+        f"/api/expenses/{sms_tx_id}/documents",
+        headers=h,
+        json={
+            "file_name": "spice_gst_invoice.pdf",
+            "mime_type": "application/pdf",
+            "file_base64": base64.b64encode(b"%PDF-gst-invoice").decode("ascii"),
+            "note": "GST invoice copy for tax filing",
+        },
+    )
+    assert r_att.status_code == 200
+    att_tx = r_att.json()
+    assert len(att_tx["supporting_documents"]) == 2
+    names = [d["file_name"] for d in att_tx["supporting_documents"]]
+    assert "spice_garden_bill.jpg" in names
+    assert "spice_gst_invoice.pdf" in names
+
+    # Uploads tab includes both bill and attached PDF
+    uploads = client.get("/api/expenses/uploads", headers=h).json()
+    up_names = [u["file_name"] for u in uploads]
+    assert "spice_garden_bill.jpg" in up_names
+    assert "spice_gst_invoice.pdf" in up_names

@@ -3,6 +3,7 @@
 from app.models import (  # noqa: F401
     AccountRecord,
     AppConfigResponse,
+    AttachDocumentRequest,
     AuditLogEntry,
     BatchIngestRequest,
     BatchIngestResponse,
@@ -27,6 +28,7 @@ from app.models import (  # noqa: F401
     StagedTransaction,
     StoredExtractedItem,
     SummaryResponse,
+    SupportingDocument,
     TxPreview,
     TxStatus,
     TxType,

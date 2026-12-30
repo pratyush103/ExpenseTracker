@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import uuid
 from datetime import datetime
 
@@ -11,12 +13,16 @@ from app.auth import get_current_member
 from app.logging_utils import format_ist, get_logger, indian_fy, log_event, month_key
 from app.models.schemas import (
     AccountRecord,
+    AttachDocumentRequest,
     AuditLogEntry,
     ExpensePatchRequest,
+    RawEventRecord,
+    RawEventStatus,
     RecategorizeResponse,
     ReparsePendingResponse,
     SourceChannel,
     StagedTransaction,
+    SupportingDocument,
     TxStatus,
     TxType,
     UploadHistoryItem,
@@ -259,6 +265,146 @@ def download_upload_file(
     )
 
 
+def _collect_supporting_documents(
+    tx: StagedTransaction,
+    raw_map: dict[str, RawEventRecord],
+) -> list[SupportingDocument]:
+    docs: list[SupportingDocument] = []
+    seen: set[str] = set()
+    for rid in tx.merged_raw_event_ids:
+        ev = raw_map.get(rid)
+        if not ev:
+            continue
+        if not (ev.drive_file_url.strip() or ev.drive_file_id.strip()):
+            continue
+        resolved_url = _resolve_drive_url(ev.raw_event_id, ev.drive_file_id, ev.drive_file_url)
+        if not resolved_url or ev.raw_event_id in seen:
+            continue
+        seen.add(ev.raw_event_id)
+        docs.append(
+            SupportingDocument(
+                raw_event_id=ev.raw_event_id,
+                file_name=ev.sender_or_origin.strip() or ev.raw_event_id,
+                source_channel=ev.source_channel,
+                received_at_ist=ev.received_at_ist,
+                url=resolved_url,
+                note=ev.raw_text.strip()[:200],
+            )
+        )
+    if not docs and tx.drive_file_url.strip():
+        fallback_url = tx.drive_file_url.strip()
+        if fallback_url.startswith("api://") and tx.merged_raw_event_ids:
+            fallback_url = f"/api/expenses/uploads/{tx.merged_raw_event_ids[0]}/file"
+        docs.append(
+            SupportingDocument(
+                raw_event_id=tx.merged_raw_event_ids[0] if tx.merged_raw_event_ids else tx.tx_id,
+                file_name="Uploaded Document",
+                source_channel=SourceChannel.SHARE_IMAGE,
+                received_at_ist=tx.tx_datetime_ist,
+                url=fallback_url,
+            )
+        )
+    return docs
+
+
+@router.post("/{tx_id}/documents", response_model=StagedTransaction)
+def attach_supporting_document(
+    tx_id: str,
+    payload: AttachDocumentRequest,
+    request: Request,
+    member_id: str = Depends(get_current_member),
+) -> StagedTransaction:
+    settings = request.app.state.settings
+    if len(payload.file_base64) > int(settings.max_upload_bytes * 1.4):
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Uploaded file exceeds max allowed size.",
+        )
+    mime = payload.mime_type.strip().lower()
+    if not (mime.startswith("image/") or mime.startswith("application/pdf")):
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"Unsupported document type: {payload.mime_type}",
+        )
+
+    repo = request.app.state.repo
+    tx = repo.get_staged_transaction(tx_id)
+    if tx is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Transaction {tx_id} not found"
+        )
+
+    try:
+        file_bytes = base64.b64decode(payload.file_base64)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid base64 payload."
+        ) from exc
+
+    drive = getattr(request.app.state, "drive", None)
+    if drive is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Document storage backend unavailable.",
+        )
+    try:
+        drive_file_id, drive_file_url = drive.upload_receipt(
+            file_bytes=file_bytes,
+            file_name=payload.file_name.strip(),
+            mime_type=mime,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Could not store document: {str(exc)[:200]}",
+        ) from exc
+
+    now_str = format_ist()
+    raw_event_id = f"raw-{uuid.uuid4().hex[:10]}"
+    channel = SourceChannel.SHARE_PDF if "pdf" in mime else SourceChannel.SHARE_IMAGE
+    note_clean = payload.note.strip()
+    ev = RawEventRecord(
+        raw_event_id=raw_event_id,
+        received_at_ist=now_str,
+        source_channel=channel,
+        logged_by=member_id,
+        payload_sha256=hashlib.sha256(file_bytes).hexdigest(),
+        sender_or_origin=payload.file_name.strip(),
+        raw_text=note_clean,
+        drive_file_id=drive_file_id,
+        drive_file_url=drive_file_url,
+        parse_tier="SUPPORTING_DOC",
+        status=RawEventStatus.PARSED,
+    )
+    repo.append_raw_event(ev)
+
+    updated = tx.model_copy(deep=True)
+    if raw_event_id not in updated.merged_raw_event_ids:
+        updated.merged_raw_event_ids.append(raw_event_id)
+    if not updated.drive_file_url:
+        updated.drive_file_url = _resolve_drive_url(raw_event_id, drive_file_id, drive_file_url)
+    if note_clean and note_clean not in updated.notes:
+        updated.notes = f"{updated.notes} | {note_clean}".strip(" |")
+    updated.updated_at_ist = now_str
+    repo.update_staged_transaction(updated)
+
+    repo.append_audit_log(
+        AuditLogEntry(
+            log_id=f"aud-{uuid.uuid4().hex[:10]}",
+            timestamp_ist=now_str,
+            component="expense-api",
+            action="ATTACH_DOCUMENT",
+            raw_event_id=raw_event_id,
+            tx_id=tx_id,
+            status="OK",
+            details=f"by={member_id} file={payload.file_name.strip()}",
+        )
+    )
+    raw_map = {e.raw_event_id: e for e in repo.list_raw_events()}
+    updated.supporting_documents = _collect_supporting_documents(updated, raw_map)
+    return updated
+
+
 @router.get("/{tx_id}", response_model=StagedTransaction)
 def get_expense(
     tx_id: str,
@@ -271,8 +417,8 @@ def get_expense(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Transaction {tx_id} not found"
         )
+    raw_map = {e.raw_event_id: e for e in repo.list_raw_events()} if tx.merged_raw_event_ids else {}
     if tx.merged_raw_event_ids and (" | " not in tx.notes or not tx.drive_file_url):
-        raw_map = {e.raw_event_id: e for e in repo.list_raw_events()}
         for rid in tx.merged_raw_event_ids:
             ev = raw_map.get(rid)
             if not ev:
@@ -286,6 +432,7 @@ def get_expense(
                 tx.notes = f"{tx.notes} | {snippet}".strip(" |")
     elif tx.drive_file_url.startswith("api://") and tx.merged_raw_event_ids:
         tx.drive_file_url = f"/api/expenses/uploads/{tx.merged_raw_event_ids[0]}/file"
+    tx.supporting_documents = _collect_supporting_documents(tx, raw_map)
     return tx
 
 

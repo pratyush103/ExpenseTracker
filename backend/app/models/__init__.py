@@ -124,6 +124,22 @@ class StoredExtractedItem(ExtractedExpenseItem):
     raw_event_id: str
 
 
+class SupportingDocument(BaseModel):
+    raw_event_id: str
+    file_name: str = ""
+    source_channel: SourceChannel = SourceChannel.SHARE_IMAGE
+    received_at_ist: str = ""
+    url: str = ""
+    note: str = ""
+
+
+class AttachDocumentRequest(BaseModel):
+    file_name: str = Field(default="document.jpg", min_length=1, max_length=160)
+    mime_type: str = Field(default="image/jpeg", min_length=1, max_length=120)
+    file_base64: str = Field(min_length=1)
+    note: str = ""
+
+
 class StagedTransaction(BaseModel):
     tx_id: str
     tx_datetime_ist: str
@@ -153,6 +169,7 @@ class StagedTransaction(BaseModel):
     merged_raw_event_ids: list[str] = Field(default_factory=list)
     notes: str = ""
     updated_at_ist: str
+    supporting_documents: list[SupportingDocument] = Field(default_factory=list)
 
 
 class AuditLogEntry(BaseModel):
@@ -184,6 +201,7 @@ class IngestRequest(BaseModel):
     file_name: str | None = None
     mime_type: str | None = None
     file_base64: str | None = None
+    deduplicate_upfront: bool = True
 
 
 class RankedAccountSuggestion(BaseModel):
