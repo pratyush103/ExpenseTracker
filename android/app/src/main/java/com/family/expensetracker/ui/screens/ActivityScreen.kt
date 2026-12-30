@@ -2,23 +2,36 @@ package com.family.expensetracker.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +84,34 @@ private fun formatCardDate(ts: String): String {
     }
 }
 
+fun sortTransactions(
+    items: List<StagedTransactionDto>,
+    sortBy: String,
+    sortDir: String,
+): List<StagedTransactionDto> {
+    val desc = sortDir.equals("desc", ignoreCase = true)
+    val comparator = when (sortBy.lowercase()) {
+        "amount" -> compareBy<StagedTransactionDto> {
+            if (it.txType == "REFUND") -it.amountNet else it.amountNet
+        }.thenBy { parseSortMillis(it.txDatetimeIst) }
+        "alpha" -> compareBy<StagedTransactionDto> {
+            it.merchantCanonical.trim().lowercase(Locale.ROOT)
+        }.thenBy { parseSortMillis(it.txDatetimeIst) }
+        else -> compareBy<StagedTransactionDto> { parseSortMillis(it.txDatetimeIst) }
+    }
+    return items.sortedWith(if (desc) comparator.reversed() else comparator)
+}
+
+fun sortDirectionLabel(sortBy: String, sortDir: String): String {
+    val desc = sortDir.equals("desc", ignoreCase = true)
+    return when (sortBy.lowercase()) {
+        "amount" -> if (desc) "High" else "Low"
+        "alpha" -> if (desc) "Z–A" else "A–Z"
+        else -> if (desc) "Newest" else "Oldest"
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActivityScreen(
     summary: SummaryDto?,
@@ -80,16 +121,49 @@ fun ActivityScreen(
     onScopeChange: (String) -> Unit = {},
     selectedCategory: String? = null,
     onCategorySelect: (String?) -> Unit = {},
+    sortBy: String = "date",
+    sortDir: String = "desc",
+    onSortChange: (String, String) -> Unit = { _, _ -> },
+    hasMore: Boolean = false,
+    isLoadingMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
     onTransactionClick: (StagedTransactionDto) -> Unit = {},
 ) {
     val finColors = LocalFinancialColors.current
-    val displayedItems = remember(recentItems, selectedCategory) {
-        recentItems
-            .filter { selectedCategory == null || it.category.equals(selectedCategory, ignoreCase = true) }
-            .sortedByDescending { parseSortMillis(it.txDatetimeIst) }
+    val listState = rememberLazyListState()
+    val displayedItems = remember(recentItems, selectedCategory, sortBy, sortDir) {
+        val filtered = recentItems.filter {
+            selectedCategory == null || it.category.equals(selectedCategory, ignoreCase = true)
+        }
+        sortTransactions(filtered, sortBy, sortDir)
+    }
+
+    val totalKnownCount = remember(summary, selectedCategory, displayedItems.size) {
+        val fromSummary = if (selectedCategory != null) {
+            summary?.byCategory?.firstOrNull {
+                it.categoryName.equals(selectedCategory, ignoreCase = true)
+            }?.txCount
+        } else {
+            summary?.byMember?.sumOf { it.txCount }
+        }
+        if (fromSummary != null && fromSummary > displayedItems.size) fromSummary else displayedItems.size
+    }
+
+    LaunchedEffect(listState, hasMore, isLoadingMore, displayedItems.size) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = layout.totalItemsCount
+            total > 0 && lastVisible >= total - 6
+        }.collect { nearBottom ->
+            if (nearBottom && hasMore && !isLoadingMore) {
+                onLoadMore()
+            }
+        }
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
@@ -172,25 +246,77 @@ fun ActivityScreen(
         }
 
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (selectedCategory != null) {
-                        "${selectedCategory.substringBefore(" /")} (${displayedItems.size})"
-                    } else {
-                        "Recent Transactions (${displayedItems.size})"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                if (selectedCategory != null) {
-                    TextButton(onClick = { onCategorySelect(null) }) {
-                        Text("Clear Filter")
+            Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (selectedCategory != null) {
+                            "${selectedCategory.substringBefore(" /")} ($totalKnownCount)"
+                        } else {
+                            "Recent Transactions ($totalKnownCount)"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (selectedCategory != null) {
+                        TextButton(onClick = { onCategorySelect(null) }) {
+                            Text("Clear Filter")
+                        }
                     }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = sortBy == "date",
+                        onClick = {
+                            if (sortBy == "date") {
+                                onSortChange("date", if (sortDir == "desc") "asc" else "desc")
+                            } else {
+                                onSortChange("date", "desc")
+                            }
+                        },
+                        label = { Text("Date") },
+                    )
+                    FilterChip(
+                        selected = sortBy == "amount",
+                        onClick = {
+                            if (sortBy == "amount") {
+                                onSortChange("amount", if (sortDir == "desc") "asc" else "desc")
+                            } else {
+                                onSortChange("amount", "desc")
+                            }
+                        },
+                        label = { Text("Amount") },
+                    )
+                    FilterChip(
+                        selected = sortBy == "alpha",
+                        onClick = {
+                            if (sortBy == "alpha") {
+                                onSortChange("alpha", if (sortDir == "desc") "asc" else "desc")
+                            } else {
+                                onSortChange("alpha", "asc")
+                            }
+                        },
+                        label = { Text("A–Z") },
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            onSortChange(sortBy, if (sortDir == "desc") "asc" else "desc")
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (sortDir == "desc") Icons.Default.ArrowDownward else Icons.Default.ArrowUpward,
+                                contentDescription = "Toggle sort direction",
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = { Text(sortDirectionLabel(sortBy, sortDir)) },
+                    )
                 }
             }
         }
@@ -263,6 +389,46 @@ fun ActivityScreen(
                             style = TabularAmountStyle,
                             color = amountColor,
                         )
+                    }
+                }
+            }
+        }
+
+        if (displayedItems.isNotEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        isLoadingMore -> {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Text(
+                                    text = "Loading more…",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        hasMore -> {
+                            OutlinedButton(onClick = onLoadMore) {
+                                Text("Load More")
+                            }
+                        }
+                        else -> {
+                            Text(
+                                text = "Showing all ${displayedItems.size} transactions",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

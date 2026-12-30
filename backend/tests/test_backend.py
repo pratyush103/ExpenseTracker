@@ -413,8 +413,8 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 10
-    assert data["version_name"] == "1.1.8"
+    assert data["version_code"] == 11
+    assert data["version_name"] == "1.1.9"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
 
@@ -1352,3 +1352,112 @@ def test_merchant_reclassification_propagates_past_and_future():
     assert r_all.status_code == 200
     assert r_all.json()["engine"] == "gemini-decision-2"
     assert repo.get_staged_transaction("tx-all-scope").category == "Health & Pharmacy"
+
+
+def test_recent_sort_pagination_and_recategorize_payer_filter():
+    fake_cls = FakeDecisionClassifier(
+        {
+            "ZEBRA MART": "Groceries & Essentials",
+            "ALPHA CAFE": "Dining & Food",
+        }
+    )
+    client, repo, _ = _make_client(classifier=fake_cls)
+    repo.append_staged_transactions_batch(
+        [
+            StagedTransaction(
+                tx_id="tx-s1",
+                tx_datetime_ist="2026-12-01 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="ZEBRA MART",
+                category="Misc / Uncategorized",
+                amount_subtotal=500.0,
+                amount_gross=500.0,
+                amount_net=500.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                is_locked_by_user=False,
+                updated_at_ist="2026-12-01 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-s2",
+                tx_datetime_ist="2026-12-03 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="ALPHA CAFE",
+                category="Misc / Uncategorized",
+                amount_subtotal=100.0,
+                amount_gross=100.0,
+                amount_net=100.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                is_locked_by_user=False,
+                updated_at_ist="2026-12-03 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-s3-refund",
+                tx_datetime_ist="2026-12-02 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="MIDDLE SHOP",
+                category="Misc / Uncategorized",
+                amount_subtotal=250.0,
+                amount_gross=250.0,
+                amount_net=250.0,
+                tx_type=TxType.REFUND,
+                payer="p2",
+                logged_by="p2",
+                status=TxStatus.CONFIRMED,
+                is_locked_by_user=False,
+                updated_at_ist="2026-12-02 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-s4-locked",
+                tx_datetime_ist="2026-12-04 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="ALPHA CAFE",
+                category="Shopping & Lifestyle",
+                amount_subtotal=50.0,
+                amount_gross=50.0,
+                amount_net=50.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                is_locked_by_user=True,
+                updated_at_ist="2026-12-04 10:00:00",
+            ),
+        ]
+    )
+
+    h = {"Authorization": "Bearer tok-p1"}
+    by_amt_desc = client.get("/api/expenses/recent?sort_by=amount&sort_dir=desc", headers=h).json()
+    assert [t["tx_id"] for t in by_amt_desc] == ["tx-s1", "tx-s2", "tx-s4-locked", "tx-s3-refund"]
+
+    by_amt_asc = client.get("/api/expenses/recent?sort_by=amount&sort_dir=asc", headers=h).json()
+    assert [t["tx_id"] for t in by_amt_asc] == ["tx-s3-refund", "tx-s4-locked", "tx-s2", "tx-s1"]
+
+    by_alpha_asc = client.get("/api/expenses/recent?sort_by=alpha&sort_dir=asc", headers=h).json()
+    assert [t["merchant_canonical"] for t in by_alpha_asc] == [
+        "ALPHA CAFE",
+        "ALPHA CAFE",
+        "MIDDLE SHOP",
+        "ZEBRA MART",
+    ]
+
+    page1 = client.get("/api/expenses/recent?sort_by=date&sort_dir=desc&limit=2&offset=0", headers=h).json()
+    page2 = client.get("/api/expenses/recent?sort_by=date&sort_dir=desc&limit=2&offset=2", headers=h).json()
+    assert [t["tx_id"] for t in page1] == ["tx-s4-locked", "tx-s2"]
+    assert [t["tx_id"] for t in page2] == ["tx-s3-refund", "tx-s1"]
+
+    # Recategorize all unlocked p1 transactions only (p2 & locked rows untouched)
+    rc = client.post("/api/expenses/recategorize-misc?scope=all&payer=p1", headers=h)
+    assert rc.status_code == 200
+    assert rc.json()["scanned"] == 2
+    assert rc.json()["updated"] == 2
+    assert repo.get_staged_transaction("tx-s1").category == "Groceries & Essentials"
+    assert repo.get_staged_transaction("tx-s2").category == "Dining & Food"
+    assert repo.get_staged_transaction("tx-s3-refund").category == "Misc / Uncategorized"
+    assert repo.get_staged_transaction("tx-s4-locked").category == "Shopping & Lifestyle"

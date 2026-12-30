@@ -40,15 +40,16 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 10
-    ota_latest_version_name: str = "1.1.8"
+    ota_latest_version_code: int = 11
+    ota_latest_version_name: str = "1.1.9"
     ota_download_url: str = (
-        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.8-test.1/app-release.apk"
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.9-test.1/app-release.apk"
     )
-    ota_sha256: str = "65b4ee5735a3ebfe2b41c6fab36ef707f609a943e44f1310d0a5c4e802092548"
+    ota_sha256: str = "0ce191b61b0571dd43e6edf6d369b3666287ddea9d0736d30ac1847fe5afd68d"
     ota_release_notes: str = (
-        "Added 'Apply to all past & future' merchant reclassification toggle (on by default) "
-        "wired to backend past+future propagation and gemini-decision-2 calibrated classification."
+        "Added Sort By (Date, Amount, A-Z) + Asc/Desc direction toggle, server-backed category "
+        "fetching with scroll-to-load-more pagination, and payer filter for one-time "
+        "gemini-decision-2 reclassification."
     )
 
     # Limits

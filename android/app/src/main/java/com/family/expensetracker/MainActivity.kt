@@ -109,6 +109,11 @@ class MainActivity : ComponentActivity() {
                 var selectedTab by remember { mutableIntStateOf(0) } // 0=Pending, 1=Activity
                 var summaryScope by remember { mutableStateOf("fy") } // "fy" | "month"
                 var selectedCategory by remember { mutableStateOf<String?>(null) }
+                var sortBy by remember { mutableStateOf("date") } // "date" | "amount" | "alpha"
+                var sortDir by remember { mutableStateOf("desc") } // "asc" | "desc"
+                var hasMoreRecent by remember { mutableStateOf(false) }
+                var isLoadingMore by remember { mutableStateOf(false) }
+                val pageSize = 50
                 var showSettings by remember { mutableStateOf(false) }
                 var showQuickCash by remember { mutableStateOf(false) }
                 var showPastSmsDialog by remember { mutableStateOf(false) }
@@ -133,10 +138,42 @@ class MainActivity : ComponentActivity() {
                         .format(DateTimeFormatter.ofPattern("yyyy-MM"))
                 }
 
+                suspend fun loadRecentPage(reset: Boolean) {
+                    val api = ApiClientFactory.create(context) ?: return
+                    if (!reset && (isLoadingMore || !hasMoreRecent)) return
+                    if (!reset) isLoadingMore = true
+                    runCatching {
+                        val fyArg = if (summaryScope == "fy") currentIndianFy() else null
+                        val monthArg = if (summaryScope == "month") currentMonthKey() else null
+                        val offset = if (reset) 0 else recentItems.size
+                        val page = withContext(Dispatchers.IO) {
+                            api.getRecent(
+                                limit = pageSize,
+                                offset = offset,
+                                fy = fyArg,
+                                month = monthArg,
+                                category = selectedCategory,
+                                sortBy = sortBy,
+                                sortDir = sortDir,
+                            )
+                        }
+                        recentItems = if (reset) {
+                            page
+                        } else {
+                            (recentItems + page).distinctBy { it.txId }
+                        }
+                        hasMoreRecent = page.size >= pageSize
+                        refreshError = null
+                    }.onFailure { err ->
+                        refreshError = err.message ?: "Network / rate limit"
+                    }
+                    isLoadingMore = false
+                }
+
                 suspend fun refresh() {
                     val api = ApiClientFactory.create(context) ?: return
                     runCatching {
-                        val (p, r, s) = withContext(Dispatchers.IO) {
+                        val (p, s) = withContext(Dispatchers.IO) {
                             runCatching {
                                 val accResp = api.getAccounts(null)
                                 if (accResp.isSuccessful) {
@@ -183,14 +220,12 @@ class MainActivity : ComponentActivity() {
                                 it.accountId to cleanAccountDisplayName(it.displayName, it.paymentMode)
                             }
                             val fyArg = if (summaryScope == "fy") currentIndianFy() else null
-                            val monthArg = if (summaryScope == "month") currentMonthKey() else null
                             val summaryResp = if (fyArg != null) api.getSummary(fy = fyArg) else api.getSummary()
-                            val recentResp = api.getRecent(limit = 500, fy = fyArg, month = monthArg)
-                            Triple(api.getPending(), recentResp, summaryResp)
+                            Pair(api.getPending(), summaryResp)
                         }
                         pendingItems = p
-                        recentItems = r
                         summary = s
+                        loadRecentPage(reset = true)
                         refreshError = null
                     }.onFailure { err ->
                         refreshError = err.message ?: "Network / rate limit"
@@ -224,6 +259,10 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(showSettings, summaryScope) {
                     if (!showSettings) refresh()
+                }
+
+                LaunchedEffect(selectedCategory, sortBy, sortDir) {
+                    if (!showSettings) loadRecentPage(reset = true)
                 }
 
                 if (showSettings) {
@@ -354,6 +393,15 @@ class MainActivity : ComponentActivity() {
                                     },
                                     selectedCategory = selectedCategory,
                                     onCategorySelect = { selectedCategory = it },
+                                    sortBy = sortBy,
+                                    sortDir = sortDir,
+                                    onSortChange = { newBy, newDir ->
+                                        sortBy = newBy
+                                        sortDir = newDir
+                                    },
+                                    hasMore = hasMoreRecent,
+                                    isLoadingMore = isLoadingMore,
+                                    onLoadMore = { scope.launch { loadRecentPage(reset = false) } },
                                     onTransactionClick = ::openTxReview,
                                 )
                             }

@@ -43,10 +43,13 @@ interface ExpenseApiService {
 
     @GET("api/expenses/recent")
     suspend fun getRecent(
-        @Query("limit") limit: Int = 500,
+        @Query("limit") limit: Int = 50,
+        @Query("offset") offset: Int = 0,
         @Query("fy") fy: String? = null,
         @Query("month") month: String? = null,
         @Query("category") category: String? = null,
+        @Query("sort_by") sortBy: String = "date",
+        @Query("sort_dir") sortDir: String = "desc",
     ): List<StagedTransactionDto>
 
     @GET("api/expenses/{txId}")

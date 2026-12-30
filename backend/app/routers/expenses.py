@@ -71,10 +71,13 @@ def get_pending_expenses(
 @router.get("/recent", response_model=list[StagedTransaction])
 def get_recent_expenses(
     request: Request,
-    limit: int = Query(default=500, ge=1, le=1000),
+    limit: int = Query(default=500, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
     fy: str | None = Query(default=None),
     month: str | None = Query(default=None),
     category: str | None = Query(default=None),
+    sort_by: str = Query(default="date", pattern="^(date|amount|alpha)$"),
+    sort_dir: str = Query(default="desc", pattern="^(asc|desc)$"),
     _member: str = Depends(get_current_member),
 ) -> list[StagedTransaction]:
     items = request.app.state.repo.list_staged_transactions()
@@ -86,8 +89,28 @@ def get_recent_expenses(
         and (tx.month_key == month if month else True)
         and (tx.category.lower() == category.lower() if category else True)
     ]
-    visible.sort(key=lambda t: _parse_sort_dt(t.tx_datetime_ist), reverse=True)
-    return visible[:limit]
+    if sort_by == "amount":
+        visible.sort(
+            key=lambda t: (
+                -t.amount_net if t.tx_type == TxType.REFUND else t.amount_net,
+                _parse_sort_dt(t.tx_datetime_ist),
+            ),
+            reverse=(sort_dir == "desc"),
+        )
+    elif sort_by == "alpha":
+        visible.sort(
+            key=lambda t: (
+                (t.merchant_canonical or "").strip().lower(),
+                _parse_sort_dt(t.tx_datetime_ist),
+            ),
+            reverse=(sort_dir == "desc"),
+        )
+    else:
+        visible.sort(
+            key=lambda t: _parse_sort_dt(t.tx_datetime_ist),
+            reverse=(sort_dir == "desc"),
+        )
+    return visible[offset : offset + limit]
 
 
 @router.get("/{tx_id}", response_model=StagedTransaction)
@@ -294,19 +317,26 @@ def reparse_pending_expenses(
 def recategorize_misc_expenses(
     request: Request,
     scope: str = Query(default="misc", pattern="^(misc|all)$"),
+    payer: str | None = Query(default=None),
+    include_locked: bool = Query(default=False),
     member_id: str = Depends(get_current_member),
 ) -> RecategorizeResponse:
     repo = request.app.state.repo
     categories = repo.get_categories()
     staged = repo.list_staged_transactions()
     classifier = getattr(request.app.state, "classifier", None)
+    payer_filter = payer.strip().lower() if payer and payer.strip() else None
     now_str = format_ist()
 
     candidates: list[StagedTransaction] = []
     for tx in staged:
-        if tx.status == TxStatus.MERGED_AUTO or tx.is_locked_by_user:
+        if tx.status == TxStatus.MERGED_AUTO:
+            continue
+        if tx.is_locked_by_user and not include_locked:
             continue
         if tx.tx_type == TxType.TRANSFER_INTERNAL:
+            continue
+        if payer_filter and (tx.payer or "").strip().lower() != payer_filter:
             continue
         if scope == "misc" and tx.category not in {"Misc / Uncategorized", "Travel & Lodging"}:
             continue
@@ -393,7 +423,8 @@ def recategorize_misc_expenses(
             est_cost_usd=est_cost_usd,
             status="OK",
             details=(
-                f"by={member_id} scope={scope} engine={engine} scanned={scanned} "
+                f"by={member_id} scope={scope} payer={payer_filter or 'all'} "
+                f"include_locked={include_locked} engine={engine} scanned={scanned} "
                 f"unique_merchants={len(pending_by_key)} updated={len(updates)} counts={by_category}"
             ),
         )
