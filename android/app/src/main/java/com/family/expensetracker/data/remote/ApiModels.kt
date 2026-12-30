@@ -111,6 +111,7 @@ data class StagedTransactionDto(
     @SerialName("account_id") val accountId: String? = null,
     val payer: String = "shared",
     @SerialName("drive_file_url") val driveFileUrl: String = "",
+    @SerialName("include_in_spend") val includeInSpend: Boolean = true,
     val status: String,
     @SerialName("clarification_reason") val clarificationReason: String = "",
     val notes: String = "",
@@ -128,8 +129,10 @@ data class ExpensePatchDto(
     @SerialName("amount_net") val amountNet: Double? = null,
     val notes: String? = null,
     val status: String? = null,
+    @SerialName("include_in_spend") val includeInSpend: Boolean? = null,
     @SerialName("keep_both") val keepBoth: Boolean = false,
     @SerialName("apply_to_merchant") val applyToMerchant: Boolean = true,
+    @SerialName("apply_ignore_to_merchant") val applyIgnoreToMerchant: Boolean = false,
 )
 
 @Serializable

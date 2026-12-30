@@ -251,8 +251,10 @@ class ExpensePatchRequest(BaseModel):
     tax_amount: float | None = None
     notes: str | None = None
     status: TxStatus | None = None
+    include_in_spend: bool | None = None
     keep_both: bool = False
     apply_to_merchant: bool = True
+    apply_ignore_to_merchant: bool = False
     split_legs: list[SplitLeg] | None = None
 
 

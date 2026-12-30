@@ -54,6 +54,8 @@ class GoogleSheetsRepository(BaseExpenseRepository):
         self._local = threading.local()
         self._accounts_cache: tuple[float, list[AccountRecord]] | None = None
         self._categories_cache: tuple[float, list[CategoryRecord]] | None = None
+        self._staged_cache: tuple[float, list[StagedTransaction]] | None = None
+        self._staged_lock = threading.RLock()
         self._known_hashes: set[str] | None = None
 
     @property
@@ -470,8 +472,15 @@ class GoogleSheetsRepository(BaseExpenseRepository):
         )
 
     def list_staged_transactions(self) -> list[StagedTransaction]:
+        now = time.monotonic()
+        with self._staged_lock:
+            if self._staged_cache and now < self._staged_cache[0]:
+                return [tx.model_copy(deep=True) for tx in self._staged_cache[1]]
         rows = self._get_rows("'03_Staging_Reconciled'!A2:AB")
-        return [self._row_to_tx(r) for r in rows if r and r[0]]
+        parsed = [self._row_to_tx(r) for r in rows if r and r[0]]
+        with self._staged_lock:
+            self._staged_cache = (time.monotonic() + 30.0, parsed)
+            return [tx.model_copy(deep=True) for tx in parsed]
 
     def get_staged_transaction(self, tx_id: str) -> StagedTransaction | None:
         row_num = self._find_row_number_by_id("03_Staging_Reconciled", tx_id)
@@ -482,11 +491,15 @@ class GoogleSheetsRepository(BaseExpenseRepository):
 
     def append_staged_transaction(self, tx: StagedTransaction) -> None:
         self._append_rows("'03_Staging_Reconciled'!A:AB", [self._tx_to_row(tx)])
+        with self._staged_lock:
+            self._staged_cache = None
 
     def append_staged_transactions_batch(self, txs: list[StagedTransaction]) -> None:
         if not txs:
             return
         self._append_rows("'03_Staging_Reconciled'!A:AB", [self._tx_to_row(t) for t in txs])
+        with self._staged_lock:
+            self._staged_cache = None
 
     def update_staged_transaction(
         self,
@@ -521,6 +534,8 @@ class GoogleSheetsRepository(BaseExpenseRepository):
             )
             .execute()
         )
+        with self._staged_lock:
+            self._staged_cache = None
 
     def update_staged_transactions_batch(self, txs: list[StagedTransaction]) -> int:
         if not txs:
@@ -549,6 +564,8 @@ class GoogleSheetsRepository(BaseExpenseRepository):
             )
             .execute()
         )
+        with self._staged_lock:
+            self._staged_cache = None
         return len(data)
 
     def append_audit_log(self, entry: AuditLogEntry) -> None:

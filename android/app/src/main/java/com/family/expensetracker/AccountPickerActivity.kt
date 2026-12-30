@@ -17,14 +17,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -152,6 +156,9 @@ class AccountPickerActivity : ComponentActivity() {
                 var category by remember { mutableStateOf(extraCategory.ifBlank { "Misc / Uncategorized" }) }
                 var applyToMerchant by remember { mutableStateOf(true) }
                 var isLoading by remember { mutableStateOf(true) }
+                var isSaving by remember { mutableStateOf(false) }
+                var savingLabel by remember { mutableStateOf("Saving…") }
+                var showIgnoreDialog by remember { mutableStateOf(false) }
                 var errorText by remember { mutableStateOf("") }
 
                 // Inline "+ Add Bank / Card Account" form state
@@ -255,6 +262,10 @@ class AccountPickerActivity : ComponentActivity() {
                                 .padding(20.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            if (isSaving) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+
                             Text(
                                 text = merchantDisplay,
                                 style = MaterialTheme.typography.headlineSmall,
@@ -546,10 +557,12 @@ class AccountPickerActivity : ComponentActivity() {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { finish() },
+                                    enabled = !isSaving,
                                     modifier = Modifier.weight(1f),
                                 ) { Text("Cancel") }
 
                                 Button(
+                                    enabled = !isSaving,
                                     onClick = {
                                         val currentTx = tx
                                         if (currentTx == null || selectedAccountId.isBlank()) {
@@ -560,6 +573,9 @@ class AccountPickerActivity : ComponentActivity() {
                                             }
                                             return@Button
                                         }
+                                        isSaving = true
+                                        savingLabel = if (currentTx.status == "CONFIRMED") "Saving…" else "Confirming…"
+                                        errorText = ""
                                         scope.launch {
                                             val result = runCatching {
                                                 withContext(Dispatchers.IO) {
@@ -589,17 +605,42 @@ class AccountPickerActivity : ComponentActivity() {
                                                 finish()
                                             } else {
                                                 errorText = result.exceptionOrNull()?.message ?: "Update failed"
+                                                isSaving = false
                                             }
                                         }
                                     },
                                     modifier = Modifier.weight(1f),
-                                ) { Text(if (tx?.status == "CONFIRMED") "Save Changes" else "Confirm") }
+                                ) {
+                                    if (isSaving) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(savingLabel)
+                                    } else {
+                                        Text(if (tx?.status == "CONFIRMED") "Save Changes" else "Confirm")
+                                    }
+                                }
                             }
 
-                            if (tx != null) {
+                            tx?.let { currentTx ->
+                                val isCurrentlyIgnored = !currentTx.includeInSpend
+                                OutlinedButton(
+                                    onClick = { showIgnoreDialog = true },
+                                    enabled = !isSaving,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(if (isCurrentlyIgnored) "Restore to Totals" else "Ignore")
+                                }
+
                                 TextButton(
+                                    enabled = !isSaving,
                                     onClick = {
-                                        val currentTx = tx ?: return@TextButton
+                                        isSaving = true
+                                        savingLabel = "Dismissing…"
+                                        errorText = ""
                                         scope.launch {
                                             val result = runCatching {
                                                 withContext(Dispatchers.IO) {
@@ -623,6 +664,7 @@ class AccountPickerActivity : ComponentActivity() {
                                                 finish()
                                             } else {
                                                 errorText = result.exceptionOrNull()?.message ?: "Dismiss failed"
+                                                isSaving = false
                                             }
                                         }
                                     },
@@ -632,6 +674,78 @@ class AccountPickerActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+
+                    if (showIgnoreDialog && tx != null) {
+                        val currentTx = tx!!
+                        val willIgnore = currentTx.includeInSpend
+                        val targetLabel = merchantDisplay.trim().ifBlank { currentTx.merchantCanonical }
+                        fun runIgnore(applyAll: Boolean) {
+                            showIgnoreDialog = false
+                            isSaving = true
+                            savingLabel = if (willIgnore) "Ignoring…" else "Restoring…"
+                            errorText = ""
+                            scope.launch {
+                                val result = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        val api = ApiClientFactory.create(applicationContext)
+                                            ?: error("API not configured")
+                                        api.patchExpense(
+                                            txId = currentTx.txId,
+                                            patch = ExpensePatchDto(
+                                                updatedAtIst = currentTx.updatedAtIst,
+                                                includeInSpend = !willIgnore,
+                                                applyIgnoreToMerchant = applyAll,
+                                            ),
+                                        )
+                                    }
+                                }
+                                if (result.isSuccess) {
+                                    setResult(RESULT_OK)
+                                    finish()
+                                } else {
+                                    errorText = result.exceptionOrNull()?.message ?: "Update failed"
+                                    isSaving = false
+                                }
+                            }
+                        }
+                        AlertDialog(
+                            onDismissRequest = { showIgnoreDialog = false },
+                            title = { Text(if (willIgnore) "Ignore Expense?" else "Restore Expense?") },
+                            text = {
+                                Text(
+                                    if (willIgnore) {
+                                        "Ignored expenses stay visible (grayed out) but are excluded from totals. Nothing is deleted — you can restore anytime."
+                                    } else {
+                                        "Restore this expense (or all from '$targetLabel') back into your totals?"
+                                    }
+                                )
+                            },
+                            confirmButton = {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(
+                                        onClick = { runIgnore(applyAll = false) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text(if (willIgnore) "Ignore This" else "Restore This") }
+                                    OutlinedButton(
+                                        onClick = { runIgnore(applyAll = true) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            if (willIgnore) "Ignore All Like This ($targetLabel)"
+                                            else "Restore All Like This ($targetLabel)"
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { showIgnoreDialog = false },
+                                        modifier = Modifier.align(Alignment.End),
+                                    ) { Text("Cancel") }
+                                }
+                            },
+                        )
                     }
                 }
             }

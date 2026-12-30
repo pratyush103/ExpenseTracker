@@ -413,8 +413,8 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 11
-    assert data["version_name"] == "1.1.9"
+    assert data["version_code"] == 12
+    assert data["version_name"] == "1.2.0"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
 
@@ -1461,3 +1461,123 @@ def test_recent_sort_pagination_and_recategorize_payer_filter():
     assert repo.get_staged_transaction("tx-s2").category == "Dining & Food"
     assert repo.get_staged_transaction("tx-s3-refund").category == "Misc / Uncategorized"
     assert repo.get_staged_transaction("tx-s4-locked").category == "Shopping & Lifestyle"
+
+
+def test_ignore_single_and_merchant_wide_excludes_from_summary_and_restores():
+    client, repo, _ = _make_client()
+    repo.append_staged_transactions_batch(
+        [
+            StagedTransaction(
+                tx_id="tx-oc-1",
+                tx_datetime_ist="2026-12-01 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="OFFICE COFFEE",
+                category="Dining & Food",
+                amount_subtotal=100.0,
+                amount_gross=100.0,
+                amount_net=100.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                include_in_spend=True,
+                updated_at_ist="2026-12-01 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-oc-2",
+                tx_datetime_ist="2026-12-02 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="OFFICE COFFEE",
+                category="Dining & Food",
+                amount_subtotal=200.0,
+                amount_gross=200.0,
+                amount_net=200.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                include_in_spend=True,
+                updated_at_ist="2026-12-02 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-oc-3",
+                tx_datetime_ist="2026-12-03 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="office coffee",
+                category="Dining & Food",
+                amount_subtotal=300.0,
+                amount_gross=300.0,
+                amount_net=300.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                include_in_spend=True,
+                updated_at_ist="2026-12-03 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-metro-keep",
+                tx_datetime_ist="2026-12-04 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="METRO",
+                category="Transport / Cab / Toll / Metro",
+                amount_subtotal=40.0,
+                amount_gross=40.0,
+                amount_net=40.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                include_in_spend=True,
+                updated_at_ist="2026-12-04 10:00:00",
+            ),
+        ]
+    )
+    h = {"Authorization": "Bearer tok-p1"}
+    assert client.get("/api/summary?fy=FY2026-27", headers=h).json()["total_net_spend_inr"] == 640.0
+
+    # 1. Ignore single row (still visible in /recent with include_in_spend=False)
+    p1 = client.patch(
+        "/api/expenses/tx-oc-1",
+        headers=h,
+        json={
+            "updated_at_ist": "2026-12-01 10:00:00",
+            "include_in_spend": False,
+            "apply_ignore_to_merchant": False,
+        },
+    )
+    assert p1.status_code == 200
+    assert client.get("/api/summary?fy=FY2026-27", headers=h).json()["total_net_spend_inr"] == 540.0
+    recent = {t["tx_id"]: t for t in client.get("/api/expenses/recent", headers=h).json()}
+    assert "tx-oc-1" in recent
+    assert recent["tx-oc-1"]["include_in_spend"] is False
+    assert recent["tx-oc-2"]["include_in_spend"] is True
+
+    # 2. Ignore all like this
+    p2 = client.patch(
+        "/api/expenses/tx-oc-2",
+        headers=h,
+        json={
+            "updated_at_ist": "2026-12-02 10:00:00",
+            "include_in_spend": False,
+            "apply_ignore_to_merchant": True,
+        },
+    )
+    assert p2.status_code == 200
+    assert client.get("/api/summary?fy=FY2026-27", headers=h).json()["total_net_spend_inr"] == 40.0
+    assert repo.get_staged_transaction("tx-oc-3").include_in_spend is False
+    assert repo.get_staged_transaction("tx-metro-keep").include_in_spend is True
+
+    # 3. Restore all like this
+    latest_oc2 = repo.get_staged_transaction("tx-oc-2")
+    p3 = client.patch(
+        "/api/expenses/tx-oc-2",
+        headers=h,
+        json={
+            "updated_at_ist": latest_oc2.updated_at_ist,
+            "include_in_spend": True,
+            "apply_ignore_to_merchant": True,
+        },
+    )
+    assert p3.status_code == 200
+    assert client.get("/api/summary?fy=FY2026-27", headers=h).json()["total_net_spend_inr"] == 640.0

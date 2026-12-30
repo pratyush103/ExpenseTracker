@@ -40,16 +40,17 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 11
-    ota_latest_version_name: str = "1.1.9"
+    ota_latest_version_code: int = 12
+    ota_latest_version_name: str = "1.2.0"
     ota_download_url: str = (
-        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.9-test.1/app-release.apk"
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.2.0-test.1/app-release.apk"
     )
-    ota_sha256: str = "0ce191b61b0571dd43e6edf6d369b3666287ddea9d0736d30ac1847fe5afd68d"
+    ota_sha256: str = "3ab202c920fc56cf564077bafdec7263a4169e9f057d358ae97c44d994059598"
     ota_release_notes: str = (
-        "Added Sort By (Date, Amount, A-Z) + Asc/Desc direction toggle, server-backed category "
-        "fetching with scroll-to-load-more pagination, and payer filter for one-time "
-        "gemini-decision-2 reclassification."
+        "Added reversible Ignore/Restore ('Ignore This' / 'Ignore All Like This') with faded "
+        "grayed-out cards, dark-mode-safe Settings TopAppBar, 'Open Sheet' next to Sheet URL, "
+        "'Check for Updates', faster parallel FY/Month switching with pulsing skeleton loaders, "
+        "and saving indicators in the retag modal."
     )
 
     # Limits

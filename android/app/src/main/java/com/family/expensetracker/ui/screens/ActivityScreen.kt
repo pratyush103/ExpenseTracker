@@ -1,5 +1,11 @@
 package com.family.expensetracker.ui.screens
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,9 +19,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -24,17 +32,23 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.family.expensetracker.data.remote.StagedTransactionDto
 import com.family.expensetracker.data.remote.SummaryDto
@@ -111,6 +125,45 @@ fun sortDirectionLabel(sortBy: String, sortDir: String): String {
     }
 }
 
+@Composable
+private fun SkeletonBlock(
+    modifier: Modifier = Modifier,
+    height: Dp = 16.dp,
+    alpha: Float = 0.5f,
+) {
+    Box(
+        modifier = modifier
+            .height(height)
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha)),
+    )
+}
+
+@Composable
+private fun SkeletonTransactionCard(alpha: Float) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                SkeletonBlock(Modifier.fillMaxWidth(0.55f), height = 16.dp, alpha = alpha)
+                Spacer(Modifier.height(6.dp))
+                SkeletonBlock(Modifier.fillMaxWidth(0.75f), height = 12.dp, alpha = alpha)
+                Spacer(Modifier.height(6.dp))
+                SkeletonBlock(Modifier.fillMaxWidth(0.35f), height = 10.dp, alpha = alpha)
+            }
+            SkeletonBlock(Modifier.width(72.dp), height = 18.dp, alpha = alpha)
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActivityScreen(
@@ -126,11 +179,23 @@ fun ActivityScreen(
     onSortChange: (String, String) -> Unit = { _, _ -> },
     hasMore: Boolean = false,
     isLoadingMore: Boolean = false,
+    isLoadingSummary: Boolean = false,
+    isLoadingTransactions: Boolean = false,
     onLoadMore: () -> Unit = {},
     onTransactionClick: (StagedTransactionDto) -> Unit = {},
 ) {
     val finColors = LocalFinancialColors.current
     val listState = rememberLazyListState()
+    val pulseTransition = rememberInfiniteTransition(label = "skeleton_pulse")
+    val skeletonAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.75f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "skeleton_alpha",
+    )
     val displayedItems = remember(recentItems, selectedCategory, sortBy, sortDir) {
         val filtered = recentItems.filter {
             selectedCategory == null || it.category.equals(selectedCategory, ignoreCase = true)
@@ -184,65 +249,119 @@ fun ActivityScreen(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                ),
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Business Spend (${summary?.period ?: "Current Month"})",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = formatInr(summary?.totalNetSpendInr ?: 0.0),
-                        style = TabularHeroStyle,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Subtotal: ${formatInr(summary?.totalSubtotalInr ?: 0.0)}",
-                            style = TabularCaptionStyle,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Text(
-                            text = "GST/Tax: ${formatInr(summary?.totalTaxInr ?: 0.0)}",
-                            style = TabularCaptionStyle,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
+            if (isLoadingSummary) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        SkeletonBlock(Modifier.fillMaxWidth(0.45f), height = 14.dp, alpha = skeletonAlpha)
+                        Spacer(Modifier.height(10.dp))
+                        SkeletonBlock(Modifier.fillMaxWidth(0.55f), height = 34.dp, alpha = skeletonAlpha)
+                        Spacer(Modifier.height(12.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            SkeletonBlock(Modifier.width(120.dp), height = 12.dp, alpha = skeletonAlpha)
+                            SkeletonBlock(Modifier.width(96.dp), height = 12.dp, alpha = skeletonAlpha)
+                        }
                     }
-                    summary?.indianFy?.let { fy ->
+                }
+            } else {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Business Spend (${summary?.period ?: "Current Month"})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Indian Tax Year: $fy",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                            text = formatInr(summary?.totalNetSpendInr ?: 0.0),
+                            style = TabularHeroStyle,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Subtotal: ${formatInr(summary?.totalSubtotalInr ?: 0.0)}",
+                                style = TabularCaptionStyle,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            Text(
+                                text = "GST/Tax: ${formatInr(summary?.totalTaxInr ?: 0.0)}",
+                                style = TabularCaptionStyle,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        summary?.indianFy?.let { fy ->
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Indian Tax Year: $fy",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                            )
+                        }
                     }
                 }
             }
         }
 
         item {
-            CategoryDonutCard(
-                categories = summary?.byCategory.orEmpty(),
-                totalNetInr = summary?.totalNetSpendInr ?: 0.0,
-                selectedCategory = selectedCategory,
-                onCategorySelect = onCategorySelect,
-            )
+            if (isLoadingSummary) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        SkeletonBlock(Modifier.fillMaxWidth(0.5f), height = 18.dp, alpha = skeletonAlpha)
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SkeletonBlock(Modifier.size(120.dp), height = 120.dp, alpha = skeletonAlpha)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                repeat(4) {
+                                    SkeletonBlock(Modifier.fillMaxWidth(), height = 14.dp, alpha = skeletonAlpha)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                CategoryDonutCard(
+                    categories = summary?.byCategory.orEmpty(),
+                    totalNetInr = summary?.totalNetSpendInr ?: 0.0,
+                    selectedCategory = selectedCategory,
+                    onCategorySelect = onCategorySelect,
+                )
+            }
         }
 
         item {
-            MemberSpendBarCard(
-                members = summary?.byMember.orEmpty(),
-            )
+            if (isLoadingSummary) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SkeletonBlock(Modifier.fillMaxWidth(0.45f), height = 18.dp, alpha = skeletonAlpha)
+                        repeat(3) {
+                            SkeletonBlock(Modifier.fillMaxWidth(), height = 16.dp, alpha = skeletonAlpha)
+                        }
+                    }
+                }
+            } else {
+                MemberSpendBarCard(
+                    members = summary?.byMember.orEmpty(),
+                )
+            }
         }
 
         item {
@@ -321,7 +440,16 @@ fun ActivityScreen(
             }
         }
 
-        if (displayedItems.isEmpty()) {
+        if (isLoadingSummary || isLoadingTransactions) {
+            if (!isLoadingSummary) {
+                item {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+            items(4) {
+                SkeletonTransactionCard(alpha = skeletonAlpha)
+            }
+        } else if (displayedItems.isEmpty()) {
             item {
                 Text(
                     text = if (selectedCategory != null) {
@@ -336,7 +464,9 @@ fun ActivityScreen(
         } else {
             items(displayedItems, key = { it.txId }) { tx ->
                 val isRefund = tx.txType == "REFUND"
+                val isIgnored = !tx.includeInSpend
                 val amountColor = when {
+                    isIgnored -> MaterialTheme.colorScheme.onSurfaceVariant
                     isRefund -> finColors.refund
                     tx.status == "CONFIRMED" -> MaterialTheme.colorScheme.onSurface
                     tx.status == "POSSIBLE_DUP_REVIEW" -> finColors.duplicate
@@ -346,6 +476,7 @@ fun ActivityScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .alpha(if (isIgnored) 0.45f else 1f)
                         .clickable { onTransactionClick(tx) },
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -370,6 +501,9 @@ fun ActivityScreen(
                                     append(tx.category.substringBefore(" /"))
                                     append(" • ")
                                     append(tx.payer.uppercase())
+                                    if (isIgnored) {
+                                        append(if (tx.txType == "TRANSFER_INTERNAL") " • Transfer" else " • Ignored")
+                                    }
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -386,7 +520,9 @@ fun ActivityScreen(
                         }
                         Text(
                             text = formatInr(if (isRefund) -tx.amountNet else tx.amountNet),
-                            style = TabularAmountStyle,
+                            style = TabularAmountStyle.copy(
+                                textDecoration = if (isIgnored) TextDecoration.LineThrough else TextDecoration.None,
+                            ),
                             color = amountColor,
                         )
                     }

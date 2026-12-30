@@ -535,6 +535,8 @@ def patch_expense(
         updated.tax_amount = round(patch.tax_amount, 2)
     if patch.notes is not None:
         updated.notes = patch.notes
+    if patch.include_in_spend is not None:
+        updated.include_in_spend = patch.include_in_spend
 
     if patch.keep_both and updated.status == TxStatus.POSSIBLE_DUP_REVIEW:
         updated.status = (
@@ -573,32 +575,46 @@ def patch_expense(
         ) from exc
 
     propagated_past = 0
+    propagated_ignore = 0
     rule_saved = False
-    if (
+    should_propagate_cat = (
         patch.apply_to_merchant
         and patch.category is not None
         and patch.category != current.category
         and is_propagatable_merchant(updated.merchant_canonical)
-    ):
+    )
+    should_propagate_ignore = (
+        patch.apply_ignore_to_merchant
+        and patch.include_in_spend is not None
+        and is_propagatable_merchant(updated.merchant_canonical)
+    )
+    if should_propagate_cat:
         rule_saved = repo.upsert_merchant_category_rule(
             updated.merchant_canonical, updated.category
         )
+    if should_propagate_cat or should_propagate_ignore:
         target_key = normalize_merchant_key(updated.merchant_canonical)
         sibling_updates: list[StagedTransaction] = []
         for other in repo.list_staged_transactions():
             if other.tx_id == tx_id or other.status == TxStatus.MERGED_AUTO:
                 continue
-            if (
-                normalize_merchant_key(other.merchant_canonical) == target_key
-                and other.category != updated.category
-            ):
+            if normalize_merchant_key(other.merchant_canonical) != target_key:
+                continue
+            mutated = False
+            if should_propagate_cat and other.category != updated.category:
                 other.category = updated.category
+                propagated_past += 1
+                mutated = True
+            if should_propagate_ignore and other.include_in_spend != updated.include_in_spend:
+                other.include_in_spend = updated.include_in_spend
+                propagated_ignore += 1
+                mutated = True
+            if mutated:
                 other.is_locked_by_user = True
                 other.updated_at_ist = now_str
                 sibling_updates.append(other)
         if sibling_updates:
             repo.update_staged_transactions_batch(sibling_updates)
-            propagated_past = len(sibling_updates)
 
     repo.append_audit_log(
         AuditLogEntry(
@@ -610,7 +626,9 @@ def patch_expense(
             status="OK",
             details=(
                 f"by={member_id} status={updated.status.value} "
-                f"propagated_past={propagated_past} rule_saved={rule_saved}"
+                f"include_in_spend={updated.include_in_spend} "
+                f"propagated_past={propagated_past} propagated_ignore={propagated_ignore} "
+                f"rule_saved={rule_saved}"
             ),
         )
     )

@@ -18,16 +18,23 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,7 +53,7 @@ import com.family.expensetracker.data.worker.MetadataSyncWorker
 import com.family.expensetracker.ota.OtaUpdater
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     prefs: SecurePrefs,
@@ -69,18 +76,33 @@ fun SettingsScreen(
     var nlsEnabled by remember { mutableStateOf(prefs.notificationListenerEnabled) }
     var otaStatus by remember { mutableStateOf("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})") }
     var availableUpdate by remember { mutableStateOf<OtaVersionDto?>(null) }
+    var isCheckingOta by remember { mutableStateOf(false) }
     var isDownloadingOta by remember { mutableStateOf(false) }
     var savedMessage by remember { mutableStateOf("") }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .statusBarsPadding()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("Settings & Device Setup", style = MaterialTheme.typography.headlineSmall)
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings & Device Setup") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                        )
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
 
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -106,13 +128,25 @@ fun SettingsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = sheetUrl,
-                    onValueChange = { sheetUrl = it },
-                    label = { Text("Google Sheet URL (optional)") },
-                    singleLine = true,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = sheetUrl,
+                        onValueChange = { sheetUrl = it },
+                        label = { Text("Google Sheet URL (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sheetUrl)))
+                        },
+                        enabled = sheetUrl.isNotBlank(),
+                    ) { Text("Open Sheet") }
+                }
                 Text("Active Business Member", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("p1" to "Pratyush", "p2" to "Utkarsh", "p3" to "Dipashri").forEach { (id, label) ->
@@ -249,7 +283,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Ledger & OTA Updates", style = MaterialTheme.typography.titleMedium)
+                Text("Updates", style = MaterialTheme.typography.titleMedium)
                 Text(otaStatus, style = MaterialTheme.typography.bodyMedium)
                 availableUpdate?.let { update ->
                     Button(
@@ -270,7 +304,7 @@ fun SettingsScreen(
                                 }
                             }
                         },
-                        enabled = !isDownloadingOta,
+                        enabled = !isDownloadingOta && !isCheckingOta,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         if (isDownloadingOta) {
@@ -282,38 +316,37 @@ fun SettingsScreen(
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                otaStatus = "Checking for updates…"
-                                when (val res = OtaUpdater.checkForUpdate(context)) {
-                                    is OtaUpdater.CheckResult.UpToDate -> {
-                                        availableUpdate = null
-                                        otaStatus = "Up to date (v${res.currentVersion})"
-                                    }
-                                    is OtaUpdater.CheckResult.UpdateAvailable -> {
-                                        availableUpdate = res.info
-                                        otaStatus = "Update available: v${res.info.versionName} — ${res.info.releaseNotes}"
-                                    }
-                                    is OtaUpdater.CheckResult.Error -> {
-                                        availableUpdate = null
-                                        otaStatus = "Check failed: ${res.message}"
-                                    }
+                OutlinedButton(
+                    onClick = {
+                        isCheckingOta = true
+                        scope.launch {
+                            otaStatus = "Checking for updates…"
+                            when (val res = OtaUpdater.checkForUpdate(context)) {
+                                is OtaUpdater.CheckResult.UpToDate -> {
+                                    availableUpdate = null
+                                    otaStatus = "Up to date (v${res.currentVersion})"
+                                }
+                                is OtaUpdater.CheckResult.UpdateAvailable -> {
+                                    availableUpdate = res.info
+                                    otaStatus = "Update available: v${res.info.versionName} — ${res.info.releaseNotes}"
+                                }
+                                is OtaUpdater.CheckResult.Error -> {
+                                    availableUpdate = null
+                                    otaStatus = "Check failed: ${res.message}"
                                 }
                             }
-                        },
-                        enabled = !isDownloadingOta,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Check OTA") }
-
-                    if (sheetUrl.isNotBlank()) {
-                        OutlinedButton(
-                            onClick = {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sheetUrl)))
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Open Sheet") }
+                            isCheckingOta = false
+                        }
+                    },
+                    enabled = !isDownloadingOta && !isCheckingOta,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (isCheckingOta) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Checking…")
+                    } else {
+                        Text("Check for Updates")
                     }
                 }
             }
@@ -323,5 +356,6 @@ fun SettingsScreen(
             Text("Back to Dashboard")
         }
         Spacer(Modifier.height(24.dp))
+    }
     }
 }

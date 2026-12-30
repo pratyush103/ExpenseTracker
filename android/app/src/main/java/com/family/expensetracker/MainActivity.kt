@@ -60,6 +60,8 @@ import com.family.expensetracker.ui.screens.PendingScreen
 import com.family.expensetracker.ui.screens.SettingsScreen
 import com.family.expensetracker.ui.theme.ExpenseTrackerTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
@@ -113,6 +115,9 @@ class MainActivity : ComponentActivity() {
                 var sortDir by remember { mutableStateOf("desc") } // "asc" | "desc"
                 var hasMoreRecent by remember { mutableStateOf(false) }
                 var isLoadingMore by remember { mutableStateOf(false) }
+                var isLoadingSummary by remember { mutableStateOf(false) }
+                var isLoadingTransactions by remember { mutableStateOf(false) }
+                var hasLoadedOnce by remember { mutableStateOf(false) }
                 val pageSize = 50
                 var showSettings by remember { mutableStateOf(false) }
                 var showQuickCash by remember { mutableStateOf(false) }
@@ -141,8 +146,8 @@ class MainActivity : ComponentActivity() {
                 suspend fun loadRecentPage(reset: Boolean) {
                     val api = ApiClientFactory.create(context) ?: return
                     if (!reset && (isLoadingMore || !hasMoreRecent)) return
-                    if (!reset) isLoadingMore = true
-                    runCatching {
+                    if (reset) isLoadingTransactions = true else isLoadingMore = true
+                    try {
                         val fyArg = if (summaryScope == "fy") currentIndianFy() else null
                         val monthArg = if (summaryScope == "month") currentMonthKey() else null
                         val offset = if (reset) 0 else recentItems.size
@@ -164,71 +169,141 @@ class MainActivity : ComponentActivity() {
                         }
                         hasMoreRecent = page.size >= pageSize
                         refreshError = null
-                    }.onFailure { err ->
+                    } catch (err: Exception) {
                         refreshError = err.message ?: "Network / rate limit"
+                    } finally {
+                        isLoadingTransactions = false
+                        isLoadingMore = false
                     }
-                    isLoadingMore = false
+                }
+
+                suspend fun refreshScope() {
+                    val api = ApiClientFactory.create(context) ?: return
+                    isLoadingSummary = true
+                    isLoadingTransactions = true
+                    try {
+                        val fyArg = if (summaryScope == "fy") currentIndianFy() else null
+                        val monthArg = if (summaryScope == "month") currentMonthKey() else null
+                        val (s, page) = withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val sumDeferred = async {
+                                    if (fyArg != null) api.getSummary(fy = fyArg) else api.getSummary()
+                                }
+                                val recDeferred = async {
+                                    api.getRecent(
+                                        limit = pageSize,
+                                        offset = 0,
+                                        fy = fyArg,
+                                        month = monthArg,
+                                        category = selectedCategory,
+                                        sortBy = sortBy,
+                                        sortDir = sortDir,
+                                    )
+                                }
+                                Pair(sumDeferred.await(), recDeferred.await())
+                            }
+                        }
+                        summary = s
+                        recentItems = page
+                        hasMoreRecent = page.size >= pageSize
+                        refreshError = null
+                    } catch (err: Exception) {
+                        refreshError = err.message ?: "Network / rate limit"
+                    } finally {
+                        isLoadingSummary = false
+                        isLoadingTransactions = false
+                    }
                 }
 
                 suspend fun refresh() {
                     val api = ApiClientFactory.create(context) ?: return
-                    runCatching {
-                        val (p, s) = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val accResp = api.getAccounts(null)
-                                if (accResp.isSuccessful) {
-                                    accResp.headers()["ETag"]?.let { prefs.accountsEtag = it }
-                                    accResp.body()?.let { list ->
-                                        if (list.isNotEmpty()) {
-                                            db.metadataDao().replaceAccounts(
-                                                list.map {
-                                                    CachedAccountEntity(
-                                                        accountId = it.accountId,
-                                                        displayName = it.displayName,
-                                                        owner = it.owner,
-                                                        paymentMode = it.paymentMode,
-                                                        priorityRank = it.priorityRank,
+                    isLoadingSummary = true
+                    isLoadingTransactions = true
+                    try {
+                        val (p, s, page) = withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val accDeferred = async {
+                                    runCatching {
+                                        val accResp = api.getAccounts(null)
+                                        if (accResp.isSuccessful) {
+                                            accResp.headers()["ETag"]?.let { prefs.accountsEtag = it }
+                                            accResp.body()?.let { list ->
+                                                if (list.isNotEmpty()) {
+                                                    db.metadataDao().replaceAccounts(
+                                                        list.map {
+                                                            CachedAccountEntity(
+                                                                accountId = it.accountId,
+                                                                displayName = it.displayName,
+                                                                owner = it.owner,
+                                                                paymentMode = it.paymentMode,
+                                                                priorityRank = it.priorityRank,
+                                                            )
+                                                        }
                                                     )
                                                 }
-                                            )
+                                            }
+                                        }
+                                    }
+                                    db.metadataDao().getAccounts().associate {
+                                        it.accountId to cleanAccountDisplayName(it.displayName, it.paymentMode)
+                                    }
+                                }
+                                val catDeferred = async {
+                                    runCatching {
+                                        val catResp = api.getCategories(null)
+                                        if (catResp.isSuccessful) {
+                                            catResp.headers()["ETag"]?.let { prefs.categoriesEtag = it }
+                                            catResp.body()?.let { list ->
+                                                if (list.isNotEmpty()) {
+                                                    db.metadataDao().replaceCategories(
+                                                        list.map {
+                                                            CachedCategoryEntity(
+                                                                categoryId = it.categoryId,
+                                                                categoryName = it.categoryName,
+                                                                colorKey = it.colorKey,
+                                                                lightHex = it.lightHex,
+                                                                darkHex = it.darkHex,
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            runCatching {
-                                val catResp = api.getCategories(null)
-                                if (catResp.isSuccessful) {
-                                    catResp.headers()["ETag"]?.let { prefs.categoriesEtag = it }
-                                    catResp.body()?.let { list ->
-                                        if (list.isNotEmpty()) {
-                                            db.metadataDao().replaceCategories(
-                                                list.map {
-                                                    CachedCategoryEntity(
-                                                        categoryId = it.categoryId,
-                                                        categoryName = it.categoryName,
-                                                        colorKey = it.colorKey,
-                                                        lightHex = it.lightHex,
-                                                        darkHex = it.darkHex,
-                                                    )
-                                                }
-                                            )
-                                        }
-                                    }
+                                val fyArg = if (summaryScope == "fy") currentIndianFy() else null
+                                val monthArg = if (summaryScope == "month") currentMonthKey() else null
+                                val pendingDeferred = async { api.getPending() }
+                                val sumDeferred = async {
+                                    if (fyArg != null) api.getSummary(fy = fyArg) else api.getSummary()
                                 }
+                                val recDeferred = async {
+                                    api.getRecent(
+                                        limit = pageSize,
+                                        offset = 0,
+                                        fy = fyArg,
+                                        month = monthArg,
+                                        category = selectedCategory,
+                                        sortBy = sortBy,
+                                        sortDir = sortDir,
+                                    )
+                                }
+                                catDeferred.await()
+                                accountLabels = accDeferred.await()
+                                Triple(pendingDeferred.await(), sumDeferred.await(), recDeferred.await())
                             }
-                            accountLabels = db.metadataDao().getAccounts().associate {
-                                it.accountId to cleanAccountDisplayName(it.displayName, it.paymentMode)
-                            }
-                            val fyArg = if (summaryScope == "fy") currentIndianFy() else null
-                            val summaryResp = if (fyArg != null) api.getSummary(fy = fyArg) else api.getSummary()
-                            Pair(api.getPending(), summaryResp)
                         }
                         pendingItems = p
                         summary = s
-                        loadRecentPage(reset = true)
+                        recentItems = page
+                        hasMoreRecent = page.size >= pageSize
+                        hasLoadedOnce = true
                         refreshError = null
-                    }.onFailure { err ->
+                    } catch (err: Exception) {
                         refreshError = err.message ?: "Network / rate limit"
+                    } finally {
+                        isLoadingSummary = false
+                        isLoadingTransactions = false
                     }
                 }
 
@@ -257,12 +332,16 @@ class MainActivity : ComponentActivity() {
                     scope.launch { refresh() }
                 }
 
-                LaunchedEffect(showSettings, summaryScope) {
+                LaunchedEffect(showSettings) {
                     if (!showSettings) refresh()
                 }
 
+                LaunchedEffect(summaryScope) {
+                    if (!showSettings && hasLoadedOnce) refreshScope()
+                }
+
                 LaunchedEffect(selectedCategory, sortBy, sortDir) {
-                    if (!showSettings) loadRecentPage(reset = true)
+                    if (!showSettings && hasLoadedOnce) loadRecentPage(reset = true)
                 }
 
                 if (showSettings) {
@@ -401,6 +480,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     hasMore = hasMoreRecent,
                                     isLoadingMore = isLoadingMore,
+                                    isLoadingSummary = isLoadingSummary,
+                                    isLoadingTransactions = isLoadingTransactions,
                                     onLoadMore = { scope.launch { loadRecentPage(reset = false) } },
                                     onTransactionClick = ::openTxReview,
                                 )
