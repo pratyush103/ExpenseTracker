@@ -325,3 +325,26 @@ class RecategorizeResponse(BaseModel):
     unique_merchants: int = 0
     tokens_in: int = 0
     est_cost_usd: float = 0.0
+
+
+class UploadHistoryItem(BaseModel):
+    raw_event_id: str
+    received_at_ist: str
+    source_channel: SourceChannel
+    logged_by: str
+    file_name: str = ""
+    raw_text: str = ""
+    drive_file_url: str = ""
+    parse_tier: str = ""
+    status: RawEventStatus
+    error_message: str = ""
+    tx_id: str | None = None
+    merchant_canonical: str | None = None
+    amount_net: float | None = None
+    category: str | None = None
+    tx_status: TxStatus | None = None
+
+
+class AppConfigResponse(BaseModel):
+    sheet_url: str = ""
+    drive_folder_url: str = ""

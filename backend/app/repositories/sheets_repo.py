@@ -56,6 +56,8 @@ class GoogleSheetsRepository(BaseExpenseRepository):
         self._categories_cache: tuple[float, list[CategoryRecord]] | None = None
         self._staged_cache: tuple[float, list[StagedTransaction]] | None = None
         self._staged_lock = threading.RLock()
+        self._raw_events_cache: tuple[float, list[RawEventRecord]] | None = None
+        self._raw_lock = threading.RLock()
         self._known_hashes: set[str] | None = None
 
     @property
@@ -116,7 +118,7 @@ class GoogleSheetsRepository(BaseExpenseRepository):
                 spreadsheetId=self.spreadsheet_id,
                 range=rng,
                 valueInputOption="USER_ENTERED",
-                insertDataOption="INSERT_ROWS",
+                insertDataOption="OVERWRITE",
                 body={"values": rows},
             )
             .execute()
@@ -322,6 +324,8 @@ class GoogleSheetsRepository(BaseExpenseRepository):
     def append_raw_event(self, event: RawEventRecord) -> None:
         self._append_rows("'01_Raw_Events'!A:M", [self._raw_to_row(event)])
         self._ensure_known_hashes().add(event.payload_sha256)
+        with self._raw_lock:
+            self._raw_events_cache = None
 
     def append_raw_events_batch(self, events: list[RawEventRecord]) -> None:
         if not events:
@@ -330,6 +334,8 @@ class GoogleSheetsRepository(BaseExpenseRepository):
         known = self._ensure_known_hashes()
         for e in events:
             known.add(e.payload_sha256)
+        with self._raw_lock:
+            self._raw_events_cache = None
 
     def update_raw_event(self, event: RawEventRecord) -> None:
         row_num = self._find_row_number_by_id("01_Raw_Events", event.raw_event_id)
@@ -352,9 +358,18 @@ class GoogleSheetsRepository(BaseExpenseRepository):
             )
             .execute()
         )
+        with self._raw_lock:
+            self._raw_events_cache = None
 
     def list_raw_events(self) -> list[RawEventRecord]:
-        return [self._row_to_raw(r) for r in self._get_rows("'01_Raw_Events'!A2:M") if r and r[0]]
+        now = time.monotonic()
+        with self._raw_lock:
+            if self._raw_events_cache and now < self._raw_events_cache[0]:
+                return [ev.model_copy(deep=True) for ev in self._raw_events_cache[1]]
+        parsed = [self._row_to_raw(r) for r in self._get_rows("'01_Raw_Events'!A2:M") if r and r[0]]
+        with self._raw_lock:
+            self._raw_events_cache = (time.monotonic() + 30.0, parsed)
+            return [ev.model_copy(deep=True) for ev in parsed]
 
     def delete_raw_events_before(self, cutoff_iso: str) -> int:
         # Soft-retention policy: clear raw_text bodies older than cutoff_iso while keeping audit metadata.
@@ -376,6 +391,8 @@ class GoogleSheetsRepository(BaseExpenseRepository):
                 )
                 .execute()
             )
+            with self._raw_lock:
+                self._raw_events_cache = None
         return updated
 
     def append_extracted_items(self, items: list[StoredExtractedItem]) -> None:

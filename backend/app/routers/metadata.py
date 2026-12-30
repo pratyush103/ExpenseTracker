@@ -9,7 +9,12 @@ import re
 from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.auth import get_current_member
-from app.models.schemas import AccountRecord, CategoryRecord, CreateAccountRequest
+from app.models.schemas import (
+    AccountRecord,
+    AppConfigResponse,
+    CategoryRecord,
+    CreateAccountRequest,
+)
 
 router = APIRouter(prefix="/api", tags=["metadata"])
 
@@ -89,3 +94,22 @@ def list_categories(
     response.headers["ETag"] = etag
     response.headers["Cache-Control"] = "private, max-age=300"
     return categories
+
+
+@router.get("/config", response_model=AppConfigResponse)
+def get_app_config(
+    request: Request,
+    _member: str = Depends(get_current_member),
+) -> AppConfigResponse:
+    settings = request.app.state.settings
+    sheet_url = (
+        f"https://docs.google.com/spreadsheets/d/{settings.spreadsheet_id}/edit"
+        if settings.spreadsheet_id
+        else ""
+    )
+    drive_folder_url = (
+        f"https://drive.google.com/drive/folders/{settings.drive_folder_id}"
+        if settings.drive_folder_id
+        else ""
+    )
+    return AppConfigResponse(sheet_url=sheet_url, drive_folder_url=drive_folder_url)

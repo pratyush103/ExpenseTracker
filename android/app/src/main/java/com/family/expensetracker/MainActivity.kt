@@ -2,6 +2,7 @@ package com.family.expensetracker
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.PendingActions
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +53,7 @@ import com.family.expensetracker.data.remote.ApiClientFactory
 import com.family.expensetracker.data.remote.ExpensePatchDto
 import com.family.expensetracker.data.remote.StagedTransactionDto
 import com.family.expensetracker.data.remote.SummaryDto
+import com.family.expensetracker.data.remote.UploadHistoryItemDto
 import com.family.expensetracker.data.worker.IngestUploadWorker
 import com.family.expensetracker.notification.ClarificationNotifier
 import com.family.expensetracker.ui.components.PastSmsBackfillDialog
@@ -58,10 +61,12 @@ import com.family.expensetracker.ui.components.QuickCashSheet
 import com.family.expensetracker.ui.screens.ActivityScreen
 import com.family.expensetracker.ui.screens.PendingScreen
 import com.family.expensetracker.ui.screens.SettingsScreen
+import com.family.expensetracker.ui.screens.UploadsScreen
 import com.family.expensetracker.ui.theme.ExpenseTrackerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
@@ -104,19 +109,22 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 val db = remember { AppDatabase.get(context) }
                 val queuedCount by db.captureDao().observeQueuedCount().collectAsState(initial = 0)
+                val queuedUploads by db.captureDao().observeQueuedUploads().collectAsState(initial = emptyList())
                 val syncStatus by remember(context) {
                     IngestUploadWorker.observeWorkState(context)
                 }.collectAsState(initial = "Idle")
 
-                var selectedTab by remember { mutableIntStateOf(0) } // 0=Pending, 1=Activity
+                var selectedTab by remember { mutableIntStateOf(0) } // 0=Pending, 1=Activity, 2=Uploads
                 var summaryScope by remember { mutableStateOf("fy") } // "fy" | "month"
                 var selectedCategory by remember { mutableStateOf<String?>(null) }
+                var searchQuery by remember { mutableStateOf("") }
                 var sortBy by remember { mutableStateOf("date") } // "date" | "amount" | "alpha"
                 var sortDir by remember { mutableStateOf("desc") } // "asc" | "desc"
                 var hasMoreRecent by remember { mutableStateOf(false) }
                 var isLoadingMore by remember { mutableStateOf(false) }
                 var isLoadingSummary by remember { mutableStateOf(false) }
                 var isLoadingTransactions by remember { mutableStateOf(false) }
+                var isLoadingUploads by remember { mutableStateOf(false) }
                 var hasLoadedOnce by remember { mutableStateOf(false) }
                 val pageSize = 50
                 var showSettings by remember { mutableStateOf(false) }
@@ -124,9 +132,11 @@ class MainActivity : ComponentActivity() {
                 var showPastSmsDialog by remember { mutableStateOf(false) }
                 var pendingItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
                 var recentItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
+                var uploads by remember { mutableStateOf<List<UploadHistoryItemDto>>(emptyList()) }
                 var accountLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
                 var summary by remember { mutableStateOf<SummaryDto?>(null) }
                 var refreshError by remember { mutableStateOf<String?>(null) }
+                var uploadsError by remember { mutableStateOf<String?>(null) }
 
                 fun currentIndianFy(): String {
                     val now = ZonedDateTime.now(ZoneId.of("Asia/Kolkata"))
@@ -143,13 +153,32 @@ class MainActivity : ComponentActivity() {
                         .format(DateTimeFormatter.ofPattern("yyyy-MM"))
                 }
 
-                suspend fun loadRecentPage(reset: Boolean) {
+                suspend fun loadUploads(showLoading: Boolean = true) {
+                    val api = ApiClientFactory.create(context) ?: return
+                    if (showLoading) isLoadingUploads = true
+                    try {
+                        val list = withContext(Dispatchers.IO) { api.getUploads(limit = 100) }
+                        uploads = list
+                        uploadsError = null
+                    } catch (err: Exception) {
+                        uploadsError = err.message ?: "Could not load upload history"
+                    } finally {
+                        isLoadingUploads = false
+                    }
+                }
+
+                suspend fun loadRecentPage(reset: Boolean, showLoading: Boolean = true) {
                     val api = ApiClientFactory.create(context) ?: return
                     if (!reset && (isLoadingMore || !hasMoreRecent)) return
-                    if (reset) isLoadingTransactions = true else isLoadingMore = true
+                    if (reset) {
+                        if (showLoading) isLoadingTransactions = true
+                    } else {
+                        isLoadingMore = true
+                    }
                     try {
                         val fyArg = if (summaryScope == "fy") currentIndianFy() else null
                         val monthArg = if (summaryScope == "month") currentMonthKey() else null
+                        val qArg = searchQuery.trim().ifBlank { null }
                         val offset = if (reset) 0 else recentItems.size
                         val page = withContext(Dispatchers.IO) {
                             api.getRecent(
@@ -158,6 +187,7 @@ class MainActivity : ComponentActivity() {
                                 fy = fyArg,
                                 month = monthArg,
                                 category = selectedCategory,
+                                q = qArg,
                                 sortBy = sortBy,
                                 sortDir = sortDir,
                             )
@@ -172,18 +202,21 @@ class MainActivity : ComponentActivity() {
                     } catch (err: Exception) {
                         refreshError = err.message ?: "Network / rate limit"
                     } finally {
-                        isLoadingTransactions = false
+                        if (showLoading) isLoadingTransactions = false
                         isLoadingMore = false
                     }
                 }
 
-                suspend fun refreshScope() {
+                suspend fun refreshScope(showLoading: Boolean = true) {
                     val api = ApiClientFactory.create(context) ?: return
-                    isLoadingSummary = true
-                    isLoadingTransactions = true
+                    if (showLoading) {
+                        isLoadingSummary = true
+                        isLoadingTransactions = true
+                    }
                     try {
                         val fyArg = if (summaryScope == "fy") currentIndianFy() else null
                         val monthArg = if (summaryScope == "month") currentMonthKey() else null
+                        val qArg = searchQuery.trim().ifBlank { null }
                         val (s, page) = withContext(Dispatchers.IO) {
                             coroutineScope {
                                 val sumDeferred = async {
@@ -196,6 +229,7 @@ class MainActivity : ComponentActivity() {
                                         fy = fyArg,
                                         month = monthArg,
                                         category = selectedCategory,
+                                        q = qArg,
                                         sortBy = sortBy,
                                         sortDir = sortDir,
                                     )
@@ -210,15 +244,19 @@ class MainActivity : ComponentActivity() {
                     } catch (err: Exception) {
                         refreshError = err.message ?: "Network / rate limit"
                     } finally {
-                        isLoadingSummary = false
-                        isLoadingTransactions = false
+                        if (showLoading) {
+                            isLoadingSummary = false
+                            isLoadingTransactions = false
+                        }
                     }
                 }
 
-                suspend fun refresh() {
+                suspend fun refresh(showLoading: Boolean = true) {
                     val api = ApiClientFactory.create(context) ?: return
-                    isLoadingSummary = true
-                    isLoadingTransactions = true
+                    if (showLoading) {
+                        isLoadingSummary = true
+                        isLoadingTransactions = true
+                    }
                     try {
                         val (p, s, page) = withContext(Dispatchers.IO) {
                             coroutineScope {
@@ -271,8 +309,19 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 }
+                                val cfgDeferred = async {
+                                    if (prefs.sheetUrl.isBlank()) {
+                                        runCatching {
+                                            val cfg = api.getConfig()
+                                            if (cfg.sheetUrl.isNotBlank()) {
+                                                prefs.sheetUrl = cfg.sheetUrl
+                                            }
+                                        }
+                                    }
+                                }
                                 val fyArg = if (summaryScope == "fy") currentIndianFy() else null
                                 val monthArg = if (summaryScope == "month") currentMonthKey() else null
+                                val qArg = searchQuery.trim().ifBlank { null }
                                 val pendingDeferred = async { api.getPending() }
                                 val sumDeferred = async {
                                     if (fyArg != null) api.getSummary(fy = fyArg) else api.getSummary()
@@ -284,11 +333,13 @@ class MainActivity : ComponentActivity() {
                                         fy = fyArg,
                                         month = monthArg,
                                         category = selectedCategory,
+                                        q = qArg,
                                         sortBy = sortBy,
                                         sortDir = sortDir,
                                     )
                                 }
                                 catDeferred.await()
+                                cfgDeferred.await()
                                 accountLabels = accDeferred.await()
                                 Triple(pendingDeferred.await(), sumDeferred.await(), recDeferred.await())
                             }
@@ -302,15 +353,34 @@ class MainActivity : ComponentActivity() {
                     } catch (err: Exception) {
                         refreshError = err.message ?: "Network / rate limit"
                     } finally {
-                        isLoadingSummary = false
-                        isLoadingTransactions = false
+                        if (showLoading) {
+                            isLoadingSummary = false
+                            isLoadingTransactions = false
+                        }
                     }
                 }
 
                 val editTxLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult()
-                ) {
-                    scope.launch { refresh() }
+                ) { result ->
+                    if (result.resultCode != RESULT_OK) return@rememberLauncherForActivityResult
+                    val action = result.data?.getStringExtra(AccountPickerActivity.RESULT_ACTION)
+                    if (action == "ignore") {
+                        val txId = result.data?.getStringExtra(AccountPickerActivity.RESULT_TX_ID).orEmpty()
+                        val include = result.data?.getBooleanExtra(AccountPickerActivity.RESULT_INCLUDE_IN_SPEND, true) ?: true
+                        val applyAll = result.data?.getBooleanExtra(AccountPickerActivity.RESULT_APPLY_ALL, false) ?: false
+                        val merchant = result.data?.getStringExtra(AccountPickerActivity.RESULT_MERCHANT).orEmpty().trim().lowercase()
+                        recentItems = recentItems.map { item ->
+                            val matchesId = txId.isNotBlank() && item.txId == txId
+                            val matchesMerchant = applyAll && merchant.isNotBlank() &&
+                                item.merchantCanonical.trim().lowercase() == merchant
+                            if (matchesId || matchesMerchant) item.copy(includeInSpend = include) else item
+                        }
+                    }
+                    scope.launch {
+                        refresh(showLoading = false)
+                        if (selectedTab == 2) loadUploads(showLoading = false)
+                    }
                 }
 
                 fun openTxReview(item: StagedTransactionDto) {
@@ -327,21 +397,51 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                fun openTxById(txId: String) {
+                    val existing = recentItems.firstOrNull { it.txId == txId }
+                        ?: pendingItems.firstOrNull { it.txId == txId }
+                    if (existing != null) {
+                        openTxReview(existing)
+                    } else {
+                        editTxLauncher.launch(
+                            Intent(context, AccountPickerActivity::class.java).apply {
+                                putExtra(ClarificationNotifier.EXTRA_TX_ID, txId)
+                            }
+                        )
+                    }
+                }
+
                 fun triggerSyncNow() {
                     IngestUploadWorker.syncNow(context)
-                    scope.launch { refresh() }
+                    scope.launch {
+                        refresh(showLoading = !hasLoadedOnce)
+                        if (selectedTab == 2) loadUploads(showLoading = false)
+                    }
                 }
 
                 LaunchedEffect(showSettings) {
-                    if (!showSettings) refresh()
+                    if (!showSettings) refresh(showLoading = !hasLoadedOnce)
+                }
+
+                LaunchedEffect(selectedTab) {
+                    if (!showSettings && selectedTab == 2) {
+                        loadUploads(showLoading = uploads.isEmpty())
+                    }
                 }
 
                 LaunchedEffect(summaryScope) {
-                    if (!showSettings && hasLoadedOnce) refreshScope()
+                    if (!showSettings && hasLoadedOnce) refreshScope(showLoading = true)
                 }
 
                 LaunchedEffect(selectedCategory, sortBy, sortDir) {
-                    if (!showSettings && hasLoadedOnce) loadRecentPage(reset = true)
+                    if (!showSettings && hasLoadedOnce) loadRecentPage(reset = true, showLoading = true)
+                }
+
+                LaunchedEffect(searchQuery) {
+                    if (!showSettings && hasLoadedOnce) {
+                        delay(300L)
+                        loadRecentPage(reset = true, showLoading = true)
+                    }
                 }
 
                 if (showSettings) {
@@ -362,7 +462,13 @@ class MainActivity : ComponentActivity() {
                         topBar = {
                             TopAppBar(
                                 title = {
-                                    Text(if (selectedTab == 0) "Pending Review" else "Business Activity")
+                                    Text(
+                                        when (selectedTab) {
+                                            0 -> "Pending Review"
+                                            1 -> "Business Activity"
+                                            else -> "Upload History"
+                                        }
+                                    )
                                 },
                                 actions = {
                                     IconButton(onClick = ::triggerSyncNow) {
@@ -410,12 +516,18 @@ class MainActivity : ComponentActivity() {
                                     icon = { Icon(Icons.Default.Assessment, contentDescription = "Activity") },
                                     label = { Text("Activity") },
                                 )
+                                NavigationBarItem(
+                                    selected = selectedTab == 2,
+                                    onClick = { selectedTab = 2 },
+                                    icon = { Icon(Icons.Default.UploadFile, contentDescription = "Uploads") },
+                                    label = { Text("Uploads") },
+                                )
                             }
                         },
                     ) { innerPadding ->
                         Box(modifier = Modifier.padding(innerPadding)) {
-                            if (selectedTab == 0) {
-                                PendingScreen(
+                            when (selectedTab) {
+                                0 -> PendingScreen(
                                     pendingItems = pendingItems,
                                     queuedOfflineCount = queuedCount,
                                     syncStatus = syncStatus,
@@ -438,7 +550,7 @@ class MainActivity : ComponentActivity() {
                                                     )
                                                 }
                                             }
-                                            refresh()
+                                            refresh(showLoading = false)
                                         }
                                     },
                                     onKeepBoth = { item ->
@@ -455,13 +567,12 @@ class MainActivity : ComponentActivity() {
                                                     )
                                                 }
                                             }
-                                            refresh()
+                                            refresh(showLoading = false)
                                         }
                                     },
-                                    onRefresh = { scope.launch { refresh() } },
+                                    onRefresh = { scope.launch { refresh(showLoading = true) } },
                                 )
-                            } else {
-                                ActivityScreen(
+                                1 -> ActivityScreen(
                                     summary = summary,
                                     recentItems = recentItems,
                                     accountLabels = accountLabels,
@@ -478,12 +589,28 @@ class MainActivity : ComponentActivity() {
                                         sortBy = newBy
                                         sortDir = newDir
                                     },
+                                    searchQuery = searchQuery,
+                                    onSearchQueryChange = { searchQuery = it },
                                     hasMore = hasMoreRecent,
                                     isLoadingMore = isLoadingMore,
                                     isLoadingSummary = isLoadingSummary,
                                     isLoadingTransactions = isLoadingTransactions,
                                     onLoadMore = { scope.launch { loadRecentPage(reset = false) } },
                                     onTransactionClick = ::openTxReview,
+                                )
+                                else -> UploadsScreen(
+                                    uploads = uploads,
+                                    queuedUploads = queuedUploads,
+                                    isLoading = isLoadingUploads,
+                                    refreshError = uploadsError,
+                                    onSyncNow = ::triggerSyncNow,
+                                    onRefresh = { scope.launch { loadUploads(showLoading = true) } },
+                                    onOpenTransaction = ::openTxById,
+                                    onOpenUrl = { url ->
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        }
+                                    },
                                 )
                             }
                         }

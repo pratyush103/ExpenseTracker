@@ -36,4 +36,23 @@ class AccountPickerHelperTest {
         val sharedList = accountsForPayer(sample, "shared").map { it.accountId }
         assertEquals(listOf("shared_cash", "fam_idfc_fastag_2cao"), sharedList)
     }
+
+    @Test
+    fun parseReferenceEntries_formatsMergedSmsAndStripsFraudFooter() {
+        val merged = "Tier-1 SMS (JD-PNBSMS-S) | A/c X0017 debited INR 20.00 Dt 23-12-26 22:22:33 to PAYTM TRAVEL thru UPI:6208.Bal INR 14864.49 Not u?Fwd this SMS to 9264092640 to block UPI.-PNB | Tier-1 SMS (JK-PNBSMS-S) | A/c X0017 debited INR 20.00 Dt 23-12-26 22:22:58 to PAYTM TRAVEL thru UPI:3221.Bal INR 14844.49 Not u?Fwd this SMS to 9264092640 to block UPI.-PNB"
+        val entries = parseReferenceEntries(merged)
+        assertEquals(2, entries.size)
+        assertEquals("SMS", entries[0].sourceLabel)
+        assertEquals("JD-PNBSMS-S", entries[0].sender)
+        assertEquals(false, entries[0].body.contains("9264092640"))
+        assertEquals(true, entries[0].body.contains("PAYTM TRAVEL"))
+        assertEquals("JK-PNBSMS-S", entries[1].sender)
+        assertEquals(false, entries[1].body.contains("Fwd this SMS"))
+
+        val plain = parseReferenceEntries("Royal China GST invoice shared via gallery")
+        assertEquals(1, plain.size)
+        assertEquals("Reference", plain[0].sourceLabel)
+        assertEquals("", plain[0].sender)
+        assertEquals("Royal China GST invoice shared via gallery", plain[0].body)
+    }
 }

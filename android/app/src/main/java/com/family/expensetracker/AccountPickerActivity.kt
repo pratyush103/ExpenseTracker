@@ -1,14 +1,17 @@
 package com.family.expensetracker
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,18 +23,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,8 +54,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import com.family.expensetracker.data.local.AppDatabase
 import com.family.expensetracker.data.local.CachedAccountEntity
@@ -72,6 +86,77 @@ fun formatDisplayDateTime(ts: String): String {
 }
 
 private val MEMBER_PREFIX_RE = Regex("^(?:pratyush|utkarsh|dipashri)\\s+", RegexOption.IGNORE_CASE)
+private val REF_HEADER_RE = Regex(
+    "^(?:tier-?\\d+\\s+)?(sms|email|gmail|pdf|receipt|image|notification|quick\\s*cash|note|gemini)(?:\\s*\\(([^)]+)\\))?$",
+    RegexOption.IGNORE_CASE,
+)
+private val FRAUD_DISCLAIMER_RE = Regex(
+    "\\s*(?:not\\s+u\\?\\s*fwd\\b|if\\s+not\\s+done\\s+by\\s+you\\b|to\\s+block\\s+(?:upi|card)\\b|call\\s+\\d{4,}\\s+if\\s+not\\b).*$",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+)
+
+data class ReferenceEntry(
+    val sourceLabel: String,
+    val sender: String,
+    val body: String,
+)
+
+private fun normalizeSourceLabel(raw: String): String = when (raw.trim().lowercase()) {
+    "sms" -> "SMS"
+    "email", "gmail" -> "Email"
+    "pdf" -> "PDF"
+    "image" -> "Image"
+    "receipt" -> "Receipt"
+    "notification" -> "Alert"
+    "quick cash" -> "Quick Cash"
+    "note" -> "Note"
+    "gemini" -> "Parsed"
+    else -> raw.trim().ifBlank { "Reference" }
+}
+
+private fun stripBoilerplate(body: String): String {
+    val clean = body.trim().replace(Regex("\\s+"), " ")
+    val stripped = FRAUD_DISCLAIMER_RE.replace(clean, "").trim().trimEnd('.', '-', ' ')
+    return stripped.ifBlank { clean }
+}
+
+/**
+ * Parses pipe-separated backend notes (including merged multi-SMS records) into
+ * structured reference entries with normalized source badges, sender IDs, and
+ * boilerplate fraud disclaimers stripped for readability.
+ */
+fun parseReferenceEntries(rawContext: String): List<ReferenceEntry> {
+    val parts = rawContext.split(" | ").map { it.trim() }.filter { it.isNotBlank() }
+    if (parts.isEmpty()) return emptyList()
+
+    val entries = mutableListOf<ReferenceEntry>()
+    var i = 0
+    while (i < parts.size) {
+        val current = parts[i]
+        val match = REF_HEADER_RE.matchEntire(current)
+        if (match != null) {
+            val sourceLabel = normalizeSourceLabel(match.groupValues[1])
+            val sender = match.groupValues[2].trim()
+            val nextBody = if (i + 1 < parts.size && REF_HEADER_RE.matchEntire(parts[i + 1]) == null) {
+                i += 1
+                stripBoilerplate(parts[i])
+            } else {
+                ""
+            }
+            entries.add(ReferenceEntry(sourceLabel = sourceLabel, sender = sender, body = nextBody))
+        } else {
+            entries.add(
+                ReferenceEntry(
+                    sourceLabel = "Reference",
+                    sender = "",
+                    body = stripBoilerplate(current),
+                )
+            )
+        }
+        i += 1
+    }
+    return entries.filter { it.body.isNotBlank() || it.sender.isNotBlank() }
+}
 
 /**
  * Removes redundant member-name prefixes ("Pratyush ", "Utkarsh ", "Dipashri ")
@@ -122,6 +207,14 @@ fun accountsForPayer(
  * immediately from Intent extras while refreshing live transaction & account lists from the API.
  */
 class AccountPickerActivity : ComponentActivity() {
+
+    companion object {
+        const val RESULT_ACTION = "result_action"
+        const val RESULT_TX_ID = "result_tx_id"
+        const val RESULT_INCLUDE_IN_SPEND = "result_include_in_spend"
+        const val RESULT_APPLY_ALL = "result_apply_all"
+        const val RESULT_MERCHANT = "result_merchant"
+    }
 
     @OptIn(ExperimentalLayoutApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -271,35 +364,111 @@ class AccountPickerActivity : ComponentActivity() {
                                 style = MaterialTheme.typography.headlineSmall,
                             )
 
-                            // Always show transaction context & original SMS reference card
+                            // Styled transaction context & original SMS / receipt reference card
                             if (dateTimeDisplay.isNotBlank() || rawContextDisplay.isNotBlank()) {
-                                val refParts = rawContextDisplay.split(" | ", limit = 2)
-                                val refHeader = if (refParts.size == 2) refParts[0] else "SMS / Receipt Reference"
-                                val refBody = if (refParts.size == 2) refParts[1] else rawContextDisplay
-                                Card(
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                val refEntries = remember(rawContextDisplay) {
+                                    parseReferenceEntries(rawContextDisplay)
+                                }
+                                val isSmsRef = refEntries.any {
+                                    it.sourceLabel.equals("SMS", ignoreCase = true) ||
+                                        it.sourceLabel.equals("Alert", ignoreCase = true)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                                     ),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Text(
-                                            text = buildString {
-                                                if (dateTimeDisplay.isNotBlank()) {
-                                                    append(formatDisplayDateTime(dateTimeDisplay))
-                                                    append(" • ")
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        val firstEntry = refEntries.firstOrNull()
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isSmsRef) Icons.Outlined.Sms else Icons.Outlined.ReceiptLong,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        if (dateTimeDisplay.isNotBlank()) {
+                                                            append(formatDisplayDateTime(dateTimeDisplay))
+                                                        } else {
+                                                            append(firstEntry?.sourceLabel ?: "Reference")
+                                                        }
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (firstEntry != null && (firstEntry.sender.isNotBlank() || firstEntry.sourceLabel.isNotBlank())) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                                ) {
+                                                    Text(
+                                                        text = firstEntry.sender.ifBlank { firstEntry.sourceLabel },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                    )
                                                 }
-                                                append(refHeader)
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                        if (refBody.isNotBlank()) {
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(
-                                                text = refBody,
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
+                                            }
+                                        }
+
+                                        refEntries.forEachIndexed { idx, entry ->
+                                            if (idx > 0) {
+                                                HorizontalDivider(
+                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                                )
+                                                if (entry.sender.isNotBlank() || entry.sourceLabel != firstEntry?.sourceLabel) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.End,
+                                                    ) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(50),
+                                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                                        ) {
+                                                            Text(
+                                                                text = entry.sender.ifBlank { entry.sourceLabel },
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (entry.body.isNotBlank()) {
+                                                Text(
+                                                    text = entry.body,
+                                                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -601,7 +770,13 @@ class AccountPickerActivity : ComponentActivity() {
                                                 if (notifId != 0) {
                                                     NotificationManagerCompat.from(applicationContext).cancel(notifId)
                                                 }
-                                                setResult(RESULT_OK)
+                                                setResult(
+                                                    RESULT_OK,
+                                                    Intent().apply {
+                                                        putExtra(RESULT_ACTION, "edit")
+                                                        putExtra(RESULT_TX_ID, currentTx.txId)
+                                                    },
+                                                )
                                                 finish()
                                             } else {
                                                 errorText = result.exceptionOrNull()?.message ?: "Update failed"
@@ -660,7 +835,13 @@ class AccountPickerActivity : ComponentActivity() {
                                                 if (notifId != 0) {
                                                     NotificationManagerCompat.from(applicationContext).cancel(notifId)
                                                 }
-                                                setResult(RESULT_OK)
+                                                setResult(
+                                                    RESULT_OK,
+                                                    Intent().apply {
+                                                        putExtra(RESULT_ACTION, "edit")
+                                                        putExtra(RESULT_TX_ID, currentTx.txId)
+                                                    },
+                                                )
                                                 finish()
                                             } else {
                                                 errorText = result.exceptionOrNull()?.message ?: "Dismiss failed"
@@ -701,7 +882,16 @@ class AccountPickerActivity : ComponentActivity() {
                                     }
                                 }
                                 if (result.isSuccess) {
-                                    setResult(RESULT_OK)
+                                    setResult(
+                                        RESULT_OK,
+                                        Intent().apply {
+                                            putExtra(RESULT_ACTION, "ignore")
+                                            putExtra(RESULT_TX_ID, currentTx.txId)
+                                            putExtra(RESULT_INCLUDE_IN_SPEND, !willIgnore)
+                                            putExtra(RESULT_APPLY_ALL, applyAll)
+                                            putExtra(RESULT_MERCHANT, targetLabel)
+                                        },
+                                    )
                                     finish()
                                 } else {
                                     errorText = result.exceptionOrNull()?.message ?: "Update failed"
@@ -728,15 +918,30 @@ class AccountPickerActivity : ComponentActivity() {
                                 ) {
                                     Button(
                                         onClick = { runIgnore(applyAll = false) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) { Text(if (willIgnore) "Ignore This" else "Restore This") }
-                                    OutlinedButton(
-                                        onClick = { runIgnore(applyAll = true) },
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Text(
-                                            if (willIgnore) "Ignore All Like This ($targetLabel)"
-                                            else "Restore All Like This ($targetLabel)"
+                                            text = if (willIgnore) "Ignore This" else "Restore This",
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { runIgnore(applyAll = true) },
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = if (willIgnore) {
+                                                "Ignore All Like This\n($targetLabel)"
+                                            } else {
+                                                "Restore All Like This\n($targetLabel)"
+                                            },
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.fillMaxWidth(),
                                         )
                                     }
                                     TextButton(

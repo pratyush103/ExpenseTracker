@@ -2,6 +2,7 @@
 
 from app.models import (  # noqa: F401
     AccountRecord,
+    AppConfigResponse,
     AuditLogEntry,
     BatchIngestRequest,
     BatchIngestResponse,
@@ -29,4 +30,5 @@ from app.models import (  # noqa: F401
     TxPreview,
     TxStatus,
     TxType,
+    UploadHistoryItem,
 )

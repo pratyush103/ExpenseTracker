@@ -236,11 +236,11 @@ TAB_HEADERS: dict[str, list[str]] = {
     ],
 }
 
-# Cell A2 live formulas for projection tabs.
+# Cell A2 live formulas for projection tabs (INDIRECT prevents row-insert formula shifting).
 FINAL_LEDGER_FORMULA = (
-    '=IFERROR(LET(d,FILTER(\'03_Staging_Reconciled\'!A2:AB,'
-    '(\'03_Staging_Reconciled\'!W2:W="CONFIRMED")*'
-    '(\'03_Staging_Reconciled\'!U2:U=TRUE)),'
+    '=IFERROR(LET(d,FILTER(INDIRECT("\'03_Staging_Reconciled\'!A2:AB"),'
+    '(INDIRECT("\'03_Staging_Reconciled\'!W2:W")="CONFIRMED")*'
+    '(INDIRECT("\'03_Staging_Reconciled\'!U2:U")=TRUE)),'
     'HSTACK(INDEX(d,,1),INDEX(d,,2),INDEX(d,,3),INDEX(d,,4),'
     'INDEX(d,,5),INDEX(d,,6),INDEX(d,,7),INDEX(d,,8),'
     'IF(INDEX(d,,12)="REFUND",-INDEX(d,,11),INDEX(d,,11)),'
@@ -249,10 +249,10 @@ FINAL_LEDGER_FORMULA = (
 )
 
 PENDING_REVIEW_FORMULA = (
-    '=IFERROR(LET(d,FILTER(\'03_Staging_Reconciled\'!A2:AB,'
-    '((\'03_Staging_Reconciled\'!W2:W="PENDING_CLARIFICATION")+'
-    '(\'03_Staging_Reconciled\'!W2:W="POSSIBLE_DUP_REVIEW")+'
-    '(\'03_Staging_Reconciled\'!W2:W="FAILED_MANUAL"))>0),'
+    '=IFERROR(LET(d,FILTER(INDIRECT("\'03_Staging_Reconciled\'!A2:AB"),'
+    '((INDIRECT("\'03_Staging_Reconciled\'!W2:W")="PENDING_CLARIFICATION")+'
+    '(INDIRECT("\'03_Staging_Reconciled\'!W2:W")="POSSIBLE_DUP_REVIEW")+'
+    '(INDIRECT("\'03_Staging_Reconciled\'!W2:W")="FAILED_MANUAL"))>0),'
     'HSTACK(INDEX(d,,1),INDEX(d,,2),INDEX(d,,5),INDEX(d,,6),'
     'INDEX(d,,10),INDEX(d,,11),INDEX(d,,13),INDEX(d,,14),'
     'INDEX(d,,15),INDEX(d,,23),INDEX(d,,24),INDEX(d,,19),INDEX(d,,28))),"")'
@@ -329,7 +329,7 @@ def build_dashboard_rows() -> list[list[str]]:
                 "",
                 "",
                 "",
-                "=IFERROR(COUNTA('01_Raw_Events'!A2:A),0)",
+                '=IFERROR(COUNTA(INDIRECT("\'01_Raw_Events\'!A2:A")),0)',
                 "Immutable log (min 365d retention)",
             ],
             [
@@ -338,7 +338,7 @@ def build_dashboard_rows() -> list[list[str]]:
                 "",
                 "",
                 "",
-                '=IFERROR(COUNTIFS(\'01_Raw_Events\'!K2:K,"FAILED"),0)',
+                '=IFERROR(COUNTIFS(INDIRECT("\'01_Raw_Events\'!K2:K"),"FAILED"),0)',
                 "Retried automatically up to 3x",
             ],
             [
@@ -346,8 +346,8 @@ def build_dashboard_rows() -> list[list[str]]:
                 "Estimated Gemini Cost (USD)",
                 "",
                 "",
-                "=IFERROR(SUM('09_Audit_And_Sync_Log'!I2:I),0)",
-                "=IFERROR(COUNTA('09_Audit_And_Sync_Log'!A2:A),0)",
+                '=IFERROR(SUM(INDIRECT("\'09_Audit_And_Sync_Log\'!I2:I")),0)',
+                '=IFERROR(COUNTA(INDIRECT("\'09_Audit_And_Sync_Log\'!A2:A")),0)',
                 "Absorbed by AI Pro credits",
             ],
         ]

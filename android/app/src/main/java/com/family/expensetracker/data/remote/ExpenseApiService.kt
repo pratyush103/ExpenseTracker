@@ -48,9 +48,18 @@ interface ExpenseApiService {
         @Query("fy") fy: String? = null,
         @Query("month") month: String? = null,
         @Query("category") category: String? = null,
+        @Query("q") q: String? = null,
         @Query("sort_by") sortBy: String = "date",
         @Query("sort_dir") sortDir: String = "desc",
     ): List<StagedTransactionDto>
+
+    @GET("api/expenses/uploads")
+    suspend fun getUploads(
+        @Query("limit") limit: Int = 100,
+    ): List<UploadHistoryItemDto>
+
+    @GET("api/config")
+    suspend fun getConfig(): AppConfigDto
 
     @GET("api/expenses/{txId}")
     suspend fun getExpense(@Path("txId") txId: String): StagedTransactionDto

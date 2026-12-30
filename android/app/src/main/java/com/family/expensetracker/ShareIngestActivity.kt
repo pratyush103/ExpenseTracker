@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -145,13 +146,14 @@ class ShareIngestActivity : ComponentActivity() {
                                                         val ext = if (isPdf) "pdf" else "jpg"
                                                         val targetFile = File(cacheDir, "share-${UUID.randomUUID()}.$ext")
                                                         targetFile.writeBytes(bytes)
+                                                        val displayName = resolveDisplayName(uri) ?: targetFile.name
                                                         db.captureDao().insert(
                                                             PendingCaptureEntity(
                                                                 sourceChannel = if (isPdf) "SHARE_PDF" else "SHARE_IMAGE",
                                                                 rawText = note,
                                                                 localFilePath = targetFile.absolutePath,
                                                                 mimeType = if (isPdf) "application/pdf" else "image/jpeg",
-                                                                fileName = targetFile.name,
+                                                                fileName = displayName,
                                                                 payerHint = payer,
                                                                 noteOverride = note.ifBlank { null },
                                                                 timestampIst = ts,
@@ -172,6 +174,18 @@ class ShareIngestActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        return runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+                    } else null
+                }
+        }.getOrNull()
     }
 
     private fun extractUris(intent: Intent): List<Uri> {

@@ -19,6 +19,7 @@ from app.models.schemas import (
     StagedTransaction,
     TxStatus,
     TxType,
+    UploadHistoryItem,
 )
 from app.repositories import ConflictError
 from app.services.decision_classifier import (
@@ -68,6 +69,24 @@ def get_pending_expenses(
     return pending
 
 
+_UPLOAD_CHANNELS = {
+    SourceChannel.SHARE_IMAGE,
+    SourceChannel.SHARE_PDF,
+    SourceChannel.SHARE_TEXT,
+}
+
+
+def _matches_search_query(tx: StagedTransaction, tokens: list[str]) -> bool:
+    if not tokens:
+        return True
+    haystack = (
+        f"{tx.merchant_canonical} {tx.category} {tx.notes} "
+        f"{tx.account_id or ''} {tx.payer} {tx.tx_datetime_ist} "
+        f"{tx.amount_net:.2f} {tx.amount_net:g}"
+    ).lower()
+    return all(tok in haystack for tok in tokens)
+
+
 @router.get("/recent", response_model=list[StagedTransaction])
 def get_recent_expenses(
     request: Request,
@@ -76,11 +95,13 @@ def get_recent_expenses(
     fy: str | None = Query(default=None),
     month: str | None = Query(default=None),
     category: str | None = Query(default=None),
+    q: str | None = Query(default=None),
     sort_by: str = Query(default="date", pattern="^(date|amount|alpha)$"),
     sort_dir: str = Query(default="desc", pattern="^(asc|desc)$"),
     _member: str = Depends(get_current_member),
 ) -> list[StagedTransaction]:
     items = request.app.state.repo.list_staged_transactions()
+    query_tokens = [tok for tok in (q or "").strip().lower().split() if tok]
     visible = [
         tx
         for tx in items
@@ -88,6 +109,7 @@ def get_recent_expenses(
         and (tx.indian_fy == fy if fy else True)
         and (tx.month_key == month if month else True)
         and (tx.category.lower() == category.lower() if category else True)
+        and _matches_search_query(tx, query_tokens)
     ]
     if sort_by == "amount":
         visible.sort(
@@ -111,6 +133,53 @@ def get_recent_expenses(
             reverse=(sort_dir == "desc"),
         )
     return visible[offset : offset + limit]
+
+
+@router.get("/uploads", response_model=list[UploadHistoryItem])
+def get_upload_history(
+    request: Request,
+    limit: int = Query(default=100, ge=1, le=500),
+    _member: str = Depends(get_current_member),
+) -> list[UploadHistoryItem]:
+    repo = request.app.state.repo
+    raw_events = repo.list_raw_events()
+    staged_items = repo.list_staged_transactions()
+
+    tx_by_raw_id: dict[str, StagedTransaction] = {}
+    for tx in staged_items:
+        for rid in tx.merged_raw_event_ids:
+            existing = tx_by_raw_id.get(rid)
+            if existing is None or (
+                existing.status == TxStatus.MERGED_AUTO and tx.status != TxStatus.MERGED_AUTO
+            ):
+                tx_by_raw_id[rid] = tx
+
+    uploads: list[UploadHistoryItem] = []
+    for ev in raw_events:
+        if ev.source_channel not in _UPLOAD_CHANNELS and not ev.drive_file_url.strip():
+            continue
+        linked = tx_by_raw_id.get(ev.raw_event_id)
+        uploads.append(
+            UploadHistoryItem(
+                raw_event_id=ev.raw_event_id,
+                received_at_ist=ev.received_at_ist,
+                source_channel=ev.source_channel,
+                logged_by=ev.logged_by,
+                file_name=ev.sender_or_origin.strip(),
+                raw_text=ev.raw_text,
+                drive_file_url=ev.drive_file_url or (linked.drive_file_url if linked else ""),
+                parse_tier=ev.parse_tier,
+                status=ev.status,
+                error_message=ev.error_message,
+                tx_id=linked.tx_id if linked else None,
+                merchant_canonical=linked.merchant_canonical if linked else None,
+                amount_net=linked.amount_net if linked else None,
+                category=linked.category if linked else None,
+                tx_status=linked.status if linked else None,
+            )
+        )
+    uploads.sort(key=lambda u: _parse_sort_dt(u.received_at_ist), reverse=True)
+    return uploads[:limit]
 
 
 @router.get("/{tx_id}", response_model=StagedTransaction)

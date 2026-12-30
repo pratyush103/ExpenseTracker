@@ -171,6 +171,8 @@ class IngestService:
             timestamp_ist=now_str,
         )
 
+        origin_label = request.sender_or_origin or request.file_name or ""
+
         # Tier-1 exact duplicate short-circuit (against repo cache + current batch).
         existing = self.repo.find_raw_event_by_hash(payload_hash)
         is_batch_dup = batch_seen_hashes is not None and payload_hash in batch_seen_hashes
@@ -183,7 +185,7 @@ class IngestService:
                 source_channel=request.source_channel,
                 logged_by=logged_by,
                 payload_sha256=payload_hash,
-                sender_or_origin=request.sender_or_origin,
+                sender_or_origin=origin_label,
                 raw_text=request.raw_text,
                 parse_tier="TIER1_EXACT_DUP",
                 status=RawEventStatus.SKIPPED_EXACT_DUP,
@@ -396,7 +398,7 @@ class IngestService:
                 source_channel=request.source_channel,
                 logged_by=logged_by,
                 payload_sha256=payload_hash,
-                sender_or_origin=request.sender_or_origin,
+                sender_or_origin=origin_label,
                 raw_text=request.raw_text,
                 drive_file_id=drive_file_id,
                 drive_file_url=drive_file_url,
@@ -421,7 +423,7 @@ class IngestService:
             source_channel=request.source_channel,
             logged_by=logged_by,
             payload_sha256=payload_hash,
-            sender_or_origin=request.sender_or_origin,
+            sender_or_origin=origin_label,
             raw_text=request.raw_text,
             drive_file_id=drive_file_id,
             drive_file_url=drive_file_url,

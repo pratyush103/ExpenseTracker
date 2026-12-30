@@ -40,17 +40,18 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 12
-    ota_latest_version_name: str = "1.2.0"
+    ota_latest_version_code: int = 13
+    ota_latest_version_name: str = "1.2.1"
     ota_download_url: str = (
-        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.2.0-test.1/app-release.apk"
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.2.1-test.1/app-release.apk"
     )
-    ota_sha256: str = "3ab202c920fc56cf564077bafdec7263a4169e9f057d358ae97c44d994059598"
+    ota_sha256: str = "1a6f3c7bcd53d2bd17b8ae1b9bfa1de0af3bc123475f4465d649aab62c586bc5"
     ota_release_notes: str = (
-        "Added reversible Ignore/Restore ('Ignore This' / 'Ignore All Like This') with faded "
-        "grayed-out cards, dark-mode-safe Settings TopAppBar, 'Open Sheet' next to Sheet URL, "
-        "'Check for Updates', faster parallel FY/Month switching with pulsing skeleton loaders, "
-        "and saving indicators in the retag modal."
+        "Centered 'Ignore All Like This' button text, fixed Cancel & Ignore triggering full "
+        "skeleton loaders (optimistic in-place ignore + silent refresh), styled SMS preview card "
+        "with sender pills and fraud-disclaimer stripping, added Search bar in Recent Transactions, "
+        "added Upload History tab for past bills/PDFs, fixed Google Sheets formula shifting, and "
+        "added Sheet URL auto-fill guard in Settings."
     )
 
     # Limits

@@ -34,6 +34,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,10 +49,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.family.expensetracker.BuildConfig
 import com.family.expensetracker.data.local.SecurePrefs
+import com.family.expensetracker.data.remote.ApiClientFactory
 import com.family.expensetracker.data.remote.OtaVersionDto
 import com.family.expensetracker.data.worker.MetadataSyncWorker
 import com.family.expensetracker.ota.OtaUpdater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -78,6 +82,7 @@ fun SettingsScreen(
     var availableUpdate by remember { mutableStateOf<OtaVersionDto?>(null) }
     var isCheckingOta by remember { mutableStateOf(false) }
     var isDownloadingOta by remember { mutableStateOf(false) }
+    var isFetchingSheetUrl by remember { mutableStateOf(false) }
     var savedMessage by remember { mutableStateOf("") }
 
     Scaffold(
@@ -146,6 +151,49 @@ fun SettingsScreen(
                         },
                         enabled = sheetUrl.isNotBlank(),
                     ) { Text("Open Sheet") }
+                }
+                val looksLikeDriveFolder = sheetUrl.contains("drive.google.com/drive/folders", ignoreCase = true)
+                if (looksLikeDriveFolder) {
+                    Text(
+                        text = "This looks like a Drive folder link — use your Google Sheet URL (docs.google.com/spreadsheets/...).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (looksLikeDriveFolder || sheetUrl.isBlank()) {
+                    TextButton(
+                        enabled = !isFetchingSheetUrl,
+                        onClick = {
+                            isFetchingSheetUrl = true
+                            scope.launch {
+                                val res = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        val api = ApiClientFactory.create(context)
+                                            ?: error("Save API URL & Bearer token first")
+                                        api.getConfig()
+                                    }
+                                }
+                                res.onSuccess { cfg ->
+                                    if (cfg.sheetUrl.isNotBlank()) {
+                                        sheetUrl = cfg.sheetUrl
+                                        prefs.sheetUrl = cfg.sheetUrl
+                                        savedMessage = "Connected Google Sheet URL filled & saved"
+                                    } else {
+                                        savedMessage = "Backend did not return a Sheet URL"
+                                    }
+                                }.onFailure { err ->
+                                    savedMessage = "Could not fetch Sheet URL: ${err.message}"
+                                }
+                                isFetchingSheetUrl = false
+                            }
+                        },
+                    ) {
+                        Text(
+                            if (isFetchingSheetUrl) "Loading Sheet URL…"
+                            else if (looksLikeDriveFolder) "Use Connected Sheet"
+                            else "Auto-fill Connected Sheet"
+                        )
+                    }
                 }
                 Text("Active Business Member", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

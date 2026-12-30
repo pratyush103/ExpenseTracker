@@ -63,6 +63,12 @@ interface CaptureDao {
     fun observeQueuedCount(): Flow<Int>
 
     @Query(
+        "SELECT * FROM pending_captures WHERE uploaded = 0 " +
+            "AND sourceChannel IN ('SHARE_IMAGE', 'SHARE_PDF', 'SHARE_TEXT') ORDER BY id DESC"
+    )
+    fun observeQueuedUploads(): Flow<List<PendingCaptureEntity>>
+
+    @Query(
         "SELECT COUNT(*) FROM pending_captures " +
             "WHERE senderOrOrigin = :sender AND rawText = :body AND substr(timestampIst, 1, 16) = :minuteBucket"
     )

@@ -178,3 +178,28 @@ data class OtaVersionDto(
     val sha256: String,
     @SerialName("release_notes") val releaseNotes: String,
 )
+
+@Serializable
+data class UploadHistoryItemDto(
+    @SerialName("raw_event_id") val rawEventId: String,
+    @SerialName("received_at_ist") val receivedAtIst: String,
+    @SerialName("source_channel") val sourceChannel: String,
+    @SerialName("logged_by") val loggedBy: String,
+    @SerialName("file_name") val fileName: String = "",
+    @SerialName("raw_text") val rawText: String = "",
+    @SerialName("drive_file_url") val driveFileUrl: String = "",
+    @SerialName("parse_tier") val parseTier: String = "",
+    val status: String,
+    @SerialName("error_message") val errorMessage: String = "",
+    @SerialName("tx_id") val txId: String? = null,
+    @SerialName("merchant_canonical") val merchantCanonical: String? = null,
+    @SerialName("amount_net") val amountNet: Double? = null,
+    val category: String? = null,
+    @SerialName("tx_status") val txStatus: String? = null,
+)
+
+@Serializable
+data class AppConfigDto(
+    @SerialName("sheet_url") val sheetUrl: String = "",
+    @SerialName("drive_folder_url") val driveFolderUrl: String = "",
+)

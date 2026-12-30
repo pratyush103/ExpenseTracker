@@ -413,8 +413,8 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 12
-    assert data["version_name"] == "1.2.0"
+    assert data["version_code"] == 13
+    assert data["version_name"] == "1.2.1"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
 
@@ -1581,3 +1581,160 @@ def test_ignore_single_and_merchant_wide_excludes_from_summary_and_restores():
     )
     assert p3.status_code == 200
     assert client.get("/api/summary?fy=FY2026-27", headers=h).json()["total_net_spend_inr"] == 640.0
+
+
+def test_recent_search_uploads_history_config_and_sheets_overwrite():
+    from unittest.mock import MagicMock
+
+    from app.repositories.sheets_repo import GoogleSheetsRepository
+
+    settings = Settings(
+        environment="test",
+        storage_backend="memory",
+        spreadsheet_id="sheet-abc-123",
+        drive_folder_id="folder-xyz-456",
+        device_tokens_json='{"tok-p1":"p1"}',
+        members_json='{"p1":"Pratyush","p2":"Utkarsh","p3":"Dipashri"}',
+        raw_sms_retention_days=400,
+    )
+    repo = InMemoryExpenseRepository()
+    app = create_app(settings=settings, repo=repo, drive=NoopDriveRepository())
+    client = TestClient(app)
+    h = {"Authorization": "Bearer tok-p1"}
+
+    # 1. GET /api/config requires auth and returns canonical URLs
+    assert client.get("/api/config").status_code == 401
+    cfg = client.get("/api/config", headers=h)
+    assert cfg.status_code == 200
+    assert cfg.json()["sheet_url"] == "https://docs.google.com/spreadsheets/d/sheet-abc-123/edit"
+    assert cfg.json()["drive_folder_url"] == "https://drive.google.com/drive/folders/folder-xyz-456"
+
+    # 2. Seed raw events (SMS excluded; IMAGE, PDF, TEXT included) & staged txs
+    repo.append_raw_event(
+        RawEventRecord(
+            raw_event_id="raw-sms-ignore",
+            received_at_ist="2026-12-28 10:00:00",
+            source_channel=SourceChannel.SMS,
+            logged_by="p1",
+            payload_sha256="h-sms",
+            sender_or_origin="JK-PNBSMS-S",
+            raw_text="A/c X0017 debited INR 20.00 to PAYTM TRAVEL",
+            status=RawEventStatus.PARSED,
+        )
+    )
+    repo.append_raw_event(
+        RawEventRecord(
+            raw_event_id="raw-img-ok",
+            received_at_ist="2026-12-27 18:00:00",
+            source_channel=SourceChannel.SHARE_IMAGE,
+            logged_by="p1",
+            payload_sha256="h-img",
+            sender_or_origin="royal_china.jpg",
+            drive_file_url="https://drive.google.com/file/d/img1",
+            parse_tier="TIER2_GEMINI",
+            status=RawEventStatus.PARSED,
+        )
+    )
+    repo.append_raw_event(
+        RawEventRecord(
+            raw_event_id="raw-pdf-fail",
+            received_at_ist="2026-12-28 11:00:00",
+            source_channel=SourceChannel.SHARE_PDF,
+            logged_by="p2",
+            payload_sha256="h-pdf",
+            sender_or_origin="invoice_dec.pdf",
+            parse_tier="TIER2_GEMINI",
+            status=RawEventStatus.FAILED,
+            error_message="Gemini timeout",
+        )
+    )
+    repo.append_raw_event(
+        RawEventRecord(
+            raw_event_id="raw-text-note",
+            received_at_ist="2026-12-26 09:00:00",
+            source_channel=SourceChannel.SHARE_TEXT,
+            logged_by="p3",
+            payload_sha256="h-txt",
+            raw_text="Paid Rs 450 for printer ink",
+            parse_tier="TIER2_GEMINI",
+            status=RawEventStatus.PARSED,
+        )
+    )
+    repo.append_staged_transactions_batch(
+        [
+            StagedTransaction(
+                tx_id="tx-srch-1",
+                tx_datetime_ist="2026-12-27 18:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="Royal China VT",
+                category="Dining & Food",
+                amount_subtotal=1720.0,
+                tax_amount=95.0,
+                amount_gross=1987.0,
+                amount_net=1987.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                merged_raw_event_ids=["raw-img-ok"],
+                notes="Team dinner GST bill",
+                updated_at_ist="2026-12-27 18:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-srch-2",
+                tx_datetime_ist="2026-12-28 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="PAYTM TRAVEL",
+                category="Transport / Cab / Toll / Metro",
+                amount_subtotal=250.0,
+                amount_gross=250.0,
+                amount_net=250.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                merged_raw_event_ids=["raw-sms-ignore"],
+                notes="Metro topup",
+                updated_at_ist="2026-12-28 10:00:00",
+            ),
+        ]
+    )
+
+    # 3. Search ?q=... works across merchant, category, notes, amount, and multi-token queries
+    q_merch = client.get("/api/expenses/recent?q=royal%20china", headers=h).json()
+    assert [t["tx_id"] for t in q_merch] == ["tx-srch-1"]
+    q_amt = client.get("/api/expenses/recent?q=1987", headers=h).json()
+    assert [t["tx_id"] for t in q_amt] == ["tx-srch-1"]
+    q_multi = client.get("/api/expenses/recent?q=metro%20paytm", headers=h).json()
+    assert [t["tx_id"] for t in q_multi] == ["tx-srch-2"]
+    q_cat = client.get(
+        "/api/expenses/recent?category=Dining%20%26%20Food&q=paytm", headers=h
+    ).json()
+    assert q_cat == []
+
+    # 4. GET /api/expenses/uploads returns non-SMS uploads newest-first (and is not captured by /{tx_id})
+    uploads_resp = client.get("/api/expenses/uploads", headers=h)
+    assert uploads_resp.status_code == 200
+    uploads = uploads_resp.json()
+    assert [u["raw_event_id"] for u in uploads] == ["raw-pdf-fail", "raw-img-ok", "raw-text-note"]
+    assert uploads[0]["status"] == "FAILED"
+    assert uploads[0]["file_name"] == "invoice_dec.pdf"
+    assert uploads[0]["error_message"] == "Gemini timeout"
+    assert uploads[0]["tx_id"] is None
+    assert uploads[1]["tx_id"] == "tx-srch-1"
+    assert uploads[1]["merchant_canonical"] == "Royal China VT"
+    assert uploads[1]["amount_net"] == 1987.0
+    assert uploads[1]["drive_file_url"] == "https://drive.google.com/file/d/img1"
+
+    # 5. GoogleSheetsRepository._append_rows must use OVERWRITE so formulas never shift
+    fake_repo = object.__new__(GoogleSheetsRepository)
+    fake_repo.spreadsheet_id = "test-sheet"
+    append_call = MagicMock()
+    append_call.execute.return_value = {}
+    values_api = MagicMock()
+    values_api.append.return_value = append_call
+    sheets_mock = MagicMock()
+    sheets_mock.spreadsheets.return_value.values.return_value = values_api
+    fake_repo._local = MagicMock(sheets=sheets_mock)
+    fake_repo._append_rows("'01_Raw_Events'!A:M", [["r1"]])
+    assert values_api.append.call_args.kwargs["insertDataOption"] == "OVERWRITE"

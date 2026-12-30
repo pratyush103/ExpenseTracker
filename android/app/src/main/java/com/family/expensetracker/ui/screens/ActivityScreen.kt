@@ -27,14 +27,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -177,6 +181,8 @@ fun ActivityScreen(
     sortBy: String = "date",
     sortDir: String = "desc",
     onSortChange: (String, String) -> Unit = { _, _ -> },
+    searchQuery: String = "",
+    onSearchQueryChange: (String) -> Unit = {},
     hasMore: Boolean = false,
     isLoadingMore: Boolean = false,
     isLoadingSummary: Boolean = false,
@@ -203,7 +209,10 @@ fun ActivityScreen(
         sortTransactions(filtered, sortBy, sortDir)
     }
 
-    val totalKnownCount = remember(summary, selectedCategory, displayedItems.size) {
+    val totalKnownCount = remember(summary, selectedCategory, searchQuery, displayedItems.size, hasMore) {
+        if (searchQuery.isNotBlank()) {
+            return@remember displayedItems.size
+        }
         val fromSummary = if (selectedCategory != null) {
             summary?.byCategory?.firstOrNull {
                 it.categoryName.equals(selectedCategory, ignoreCase = true)
@@ -372,10 +381,15 @@ fun ActivityScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (selectedCategory != null) {
-                            "${selectedCategory.substringBefore(" /")} ($totalKnownCount)"
-                        } else {
-                            "Recent Transactions ($totalKnownCount)"
+                        text = buildString {
+                            if (selectedCategory != null) {
+                                append(selectedCategory.substringBefore(" /"))
+                            } else {
+                                append("Recent Transactions")
+                            }
+                            append(" ($totalKnownCount")
+                            if (searchQuery.isNotBlank() && hasMore) append("+")
+                            append(")")
                         },
                         style = MaterialTheme.typography.titleMedium,
                     )
@@ -385,6 +399,30 @@ fun ActivityScreen(
                         }
                     }
                 }
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = { Text("Search merchant, amount, notes…") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search",
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear search",
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                )
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -451,15 +489,22 @@ fun ActivityScreen(
             }
         } else if (displayedItems.isEmpty()) {
             item {
-                Text(
-                    text = if (selectedCategory != null) {
-                        "No transactions found in ${selectedCategory.substringBefore(" /")} for this period."
-                    } else {
-                        "No transactions synced yet. Configure API URL in Settings or share a receipt."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = when {
+                            searchQuery.isNotBlank() -> "No transactions matching \"$searchQuery\"."
+                            selectedCategory != null -> "No transactions found in ${selectedCategory.substringBefore(" /")} for this period."
+                            else -> "No transactions synced yet. Configure API URL in Settings or share a receipt."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (searchQuery.isNotBlank()) {
+                        TextButton(onClick = { onSearchQueryChange("") }) {
+                            Text("Clear Search")
+                        }
+                    }
+                }
             }
         } else {
             items(displayedItems, key = { it.txId }) { tx ->
