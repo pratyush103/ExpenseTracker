@@ -19,6 +19,7 @@ from app.models import (  # noqa: F401
     RankedAccountSuggestion,
     RawEventRecord,
     RawEventStatus,
+    RecategorizeResponse,
     ReparsePendingResponse,
     SourceChannel,
     SplitLeg,

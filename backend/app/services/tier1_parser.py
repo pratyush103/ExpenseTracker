@@ -172,8 +172,9 @@ _SECURITY_DISCLAIMER_RE = re.compile(
 
 _BUILTIN_CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
     (
-        "Travel & Lodging",
+        "Transport / Cab / Toll / Metro",
         (
+            "paytm travel",
             "travel",
             "irctc",
             "redbus",
@@ -185,8 +186,37 @@ _BUILTIN_CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "air india",
             "vistara",
             "akasa",
+            "flight",
+            "airlines",
+            "metro",
+            "uber",
+            "ola",
+            "rapido",
+            "fastag",
+            "toll",
+            "rwallet",
+            "best ypp",
+            "fuel",
+            "petrol",
+            "diesel",
+        ),
+    ),
+    (
+        "Lodging",
+        (
+            "hotel",
+            "lodging",
             "oyo",
             "airbnb",
+            "marriott",
+            "taj",
+            "hyatt",
+            "hilton",
+            "radisson",
+            "resort",
+            "homestay",
+            "hostel",
+            "guest house",
         ),
     ),
     (
@@ -195,6 +225,7 @@ _BUILTIN_CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "caterer",
             "mcdonald",
             "mc donald",
+            "taco bell",
             "kfc",
             "domino",
             "pizza",
@@ -212,6 +243,9 @@ _BUILTIN_CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "restaurant",
             "cafe",
             "chai",
+            "foodies",
+            "fast food",
+            "fast f",
         ),
     ),
     (
@@ -238,6 +272,8 @@ _BUILTIN_CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
         "Utilities & Bills",
         (
             "google play",
+            "google cloud",
+            "bank charges",
             "netflix",
             "spotify",
             "youtube",
@@ -252,6 +288,21 @@ _BUILTIN_CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
             "water",
             "rent",
             "ppf",
+        ),
+    ),
+    (
+        "Health & Pharmacy",
+        (
+            "pharmacy",
+            "apollo",
+            "medplus",
+            "clinic",
+            "hospital",
+            "medical",
+            "medic",
+            "chemist",
+            "diagnostic",
+            "pathology",
         ),
     ),
 ]
@@ -428,8 +479,7 @@ def build_auto_account(
     else:
         mode_label = _MODE_LABEL_MAP.get(payment_mode, "")
 
-    prefix = (member_display_name or "").strip()
-    parts = [p for p in [prefix, bank_name, mode_label] if p]
+    parts = [p for p in [bank_name, mode_label] if p]
     display_name = " ".join(parts)
     if last4:
         display_name = f"{display_name} ({last4})"
@@ -457,17 +507,20 @@ def build_auto_account(
     )
 
 
-def _detect_category(merchant: str, text: str, categories: list[CategoryRecord]) -> str:
+def detect_category(merchant: str, text: str, categories: list[CategoryRecord]) -> str:
     haystack = f"{merchant} {text}".lower()
     if "toll" in haystack or "fastag" in haystack or "metro" in haystack:
         return "Transport / Cab / Toll / Metro"
-    for cat in categories:
-        if any(kw.lower() in haystack for kw in cat.merchant_keywords if kw):
-            return cat.category_name
     for cat_name, keywords in _BUILTIN_CATEGORY_KEYWORDS:
         if any(kw in haystack for kw in keywords):
             return cat_name
+    for cat in categories:
+        if any(kw.lower() in haystack for kw in cat.merchant_keywords if kw):
+            return cat.category_name
     return "Misc / Uncategorized"
+
+
+_detect_category = detect_category
 
 
 def rank_accounts(

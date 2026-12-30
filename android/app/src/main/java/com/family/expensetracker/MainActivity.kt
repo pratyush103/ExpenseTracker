@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
                 var showPastSmsDialog by remember { mutableStateOf(false) }
                 var pendingItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
                 var recentItems by remember { mutableStateOf<List<StagedTransactionDto>>(emptyList()) }
+                var accountLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
                 var summary by remember { mutableStateOf<SummaryDto?>(null) }
                 var refreshError by remember { mutableStateOf<String?>(null) }
 
@@ -141,17 +142,19 @@ class MainActivity : ComponentActivity() {
                                 if (accResp.isSuccessful) {
                                     accResp.headers()["ETag"]?.let { prefs.accountsEtag = it }
                                     accResp.body()?.let { list ->
-                                        db.metadataDao().upsertAccounts(
-                                            list.map {
-                                                CachedAccountEntity(
-                                                    accountId = it.accountId,
-                                                    displayName = it.displayName,
-                                                    owner = it.owner,
-                                                    paymentMode = it.paymentMode,
-                                                    priorityRank = it.priorityRank,
-                                                )
-                                            }
-                                        )
+                                        if (list.isNotEmpty()) {
+                                            db.metadataDao().replaceAccounts(
+                                                list.map {
+                                                    CachedAccountEntity(
+                                                        accountId = it.accountId,
+                                                        displayName = it.displayName,
+                                                        owner = it.owner,
+                                                        paymentMode = it.paymentMode,
+                                                        priorityRank = it.priorityRank,
+                                                    )
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -160,19 +163,24 @@ class MainActivity : ComponentActivity() {
                                 if (catResp.isSuccessful) {
                                     catResp.headers()["ETag"]?.let { prefs.categoriesEtag = it }
                                     catResp.body()?.let { list ->
-                                        db.metadataDao().upsertCategories(
-                                            list.map {
-                                                CachedCategoryEntity(
-                                                    categoryId = it.categoryId,
-                                                    categoryName = it.categoryName,
-                                                    colorKey = it.colorKey,
-                                                    lightHex = it.lightHex,
-                                                    darkHex = it.darkHex,
-                                                )
-                                            }
-                                        )
+                                        if (list.isNotEmpty()) {
+                                            db.metadataDao().replaceCategories(
+                                                list.map {
+                                                    CachedCategoryEntity(
+                                                        categoryId = it.categoryId,
+                                                        categoryName = it.categoryName,
+                                                        colorKey = it.colorKey,
+                                                        lightHex = it.lightHex,
+                                                        darkHex = it.darkHex,
+                                                    )
+                                                }
+                                            )
+                                        }
                                     }
                                 }
+                            }
+                            accountLabels = db.metadataDao().getAccounts().associate {
+                                it.accountId to cleanAccountDisplayName(it.displayName, it.paymentMode)
                             }
                             val fyArg = if (summaryScope == "fy") currentIndianFy() else null
                             val monthArg = if (summaryScope == "month") currentMonthKey() else null
@@ -338,6 +346,7 @@ class MainActivity : ComponentActivity() {
                                 ActivityScreen(
                                     summary = summary,
                                     recentItems = recentItems,
+                                    accountLabels = accountLabels,
                                     summaryScope = summaryScope,
                                     onScopeChange = {
                                         summaryScope = it

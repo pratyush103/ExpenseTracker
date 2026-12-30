@@ -9,6 +9,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import android.content.Context
 import kotlinx.coroutines.flow.Flow
 
@@ -91,6 +92,15 @@ interface MetadataDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAccounts(accounts: List<CachedAccountEntity>)
 
+    @Query("DELETE FROM cached_accounts")
+    suspend fun clearAccounts()
+
+    @Transaction
+    suspend fun replaceAccounts(accounts: List<CachedAccountEntity>) {
+        clearAccounts()
+        upsertAccounts(accounts)
+    }
+
     @Query("SELECT * FROM cached_categories")
     suspend fun getCategories(): List<CachedCategoryEntity>
 
@@ -99,6 +109,15 @@ interface MetadataDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCategories(categories: List<CachedCategoryEntity>)
+
+    @Query("DELETE FROM cached_categories")
+    suspend fun clearCategories()
+
+    @Transaction
+    suspend fun replaceCategories(categories: List<CachedCategoryEntity>) {
+        clearCategories()
+        upsertCategories(categories)
+    }
 }
 
 @Database(

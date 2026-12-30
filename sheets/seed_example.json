@@ -8,7 +8,7 @@
   "accounts": [
     {
       "account_id": "p1_cash",
-      "display_name": "Pratyush Cash",
+      "display_name": "Cash",
       "owner": "p1",
       "payment_mode": "CASH",
       "bank_or_issuer": "CASH",
@@ -20,7 +20,7 @@
     },
     {
       "account_id": "p2_cash",
-      "display_name": "Utkarsh Cash",
+      "display_name": "Cash",
       "owner": "p2",
       "payment_mode": "CASH",
       "bank_or_issuer": "CASH",
@@ -32,7 +32,7 @@
     },
     {
       "account_id": "p3_cash",
-      "display_name": "Dipashri Cash",
+      "display_name": "Cash",
       "owner": "p3",
       "payment_mode": "CASH",
       "bank_or_issuer": "CASH",
@@ -44,7 +44,7 @@
     },
     {
       "account_id": "shared_cash",
-      "display_name": "Business Petty Cash",
+      "display_name": "Cash",
       "owner": "shared",
       "payment_mode": "CASH",
       "bank_or_issuer": "CASH",
@@ -68,7 +68,7 @@
     },
     {
       "account_id": "p1_hdfc_upi_0000",
-      "display_name": "Pratyush HDFC Business UPI (Replace XXXX)",
+      "display_name": "HDFC Business UPI (Replace XXXX)",
       "owner": "p1",
       "payment_mode": "UPI",
       "bank_or_issuer": "HDFC",
@@ -80,7 +80,7 @@
     },
     {
       "account_id": "p2_icici_cc_0000",
-      "display_name": "Utkarsh ICICI Business Card (Replace XXXX)",
+      "display_name": "ICICI Business Card (Replace XXXX)",
       "owner": "p2",
       "payment_mode": "CREDIT_CARD",
       "bank_or_issuer": "ICICI",
@@ -92,7 +92,7 @@
     },
     {
       "account_id": "p3_sbi_upi_0000",
-      "display_name": "Dipashri SBI Business UPI (Replace XXXX)",
+      "display_name": "SBI Business UPI (Replace XXXX)",
       "owner": "p3",
       "payment_mode": "UPI",
       "bank_or_issuer": "SBI",
@@ -110,7 +110,7 @@
       "color_key": "cat_blue",
       "light_hex": "#1E6091",
       "dark_hex": "#64B5F6",
-      "merchant_keywords": "uber,ola,rapido,fastag,toll,metro,rail,irctc,fuel,petrol,diesel",
+      "merchant_keywords": "uber,ola,rapido,fastag,toll,metro,rail,irctc,fuel,petrol,diesel,travel,paytm travel,redbus,makemytrip,goibibo,yatra,cleartrip,indigo,air india,vistara,akasa,flight,airlines,bus,train",
       "default_gst_rate": 0.05
     },
     {
@@ -119,7 +119,7 @@
       "color_key": "cat_coral",
       "light_hex": "#C85A32",
       "dark_hex": "#FF8A65",
-      "merchant_keywords": "restaurant,cafe,royal china,zomato,swiggy,hotel,tea,coffee,catering",
+      "merchant_keywords": "restaurant,cafe,royal china,zomato,swiggy,tea,coffee,catering,caterer,mcdonald,taco bell,sweets,bakery,fast food",
       "default_gst_rate": 0.05
     },
     {
@@ -159,12 +159,12 @@
       "default_gst_rate": 0.12
     },
     {
-      "category_id": "travel",
-      "category_name": "Travel & Lodging",
+      "category_id": "lodging",
+      "category_name": "Lodging",
       "color_key": "cat_ochre",
       "light_hex": "#B27A00",
       "dark_hex": "#FFD54F",
-      "merchant_keywords": "indigo,air india,makemytrip,goibibo,marriott,taj,oyo,lodging,flight",
+      "merchant_keywords": "hotel,lodging,marriott,taj,hyatt,hilton,radisson,oyo,airbnb,resort,homestay,hostel,guest house,inn,stay",
       "default_gst_rate": 0.12
     },
     {

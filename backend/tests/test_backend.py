@@ -915,7 +915,7 @@ def test_iso_date_only_chronological_sort_get_tx_category_filter_and_retag():
     assert recent_all[1]["merchant_canonical"] == "MC DONALDS"
     assert recent_all[1]["category"] == "Dining & Food"
     assert recent_all[2]["merchant_canonical"] == "PAYTM TRAVEL"
-    assert recent_all[2]["category"] == "Travel & Lodging"
+    assert recent_all[2]["category"] == "Transport / Cab / Toll / Metro"
     assert "9264092640" not in recent_all[1]["merchant_canonical"]
 
     # Category filter works
@@ -948,3 +948,121 @@ def test_iso_date_only_chronological_sort_get_tx_category_filter_and_retag():
     assert patched.status_code == 200
     assert patched.json()["merchant_canonical"] == "Income Tax Refund AY26-27"
     assert patched.json()["category"] == "Utilities & Bills"
+
+
+def test_lodging_split_clean_account_names_and_recategorize_misc():
+    client, repo, _ = _make_client()
+
+    # Auto-created account display_name must not include member prefix.
+    from app.models.schemas import PaymentMode, StagedTransaction, TxStatus
+    from app.services.tier1_parser import build_auto_account
+
+    auto = build_auto_account(
+        logged_by="p1",
+        sender="JK-PNBSMS-S",
+        text="A/c X0017 debited INR 20.00 to PAYTM TRAVEL thru UPI:123",
+        payment_mode=PaymentMode.UPI,
+        member_display_name="Pratyush",
+    )
+    assert auto is not None
+    assert auto.display_name == "PNB UPI (0017)"
+    assert auto.owner == "p1"
+
+    # Hotel booking should go to Lodging (NOT Dining & Food).
+    r_hotel = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "JK-PNBSMS-S",
+            "raw_text": "A/c X0017 debited INR 4500.00 Dt 20-12-26 15:00:00 to TAJ HOTEL thru UPI:999.-PNB",
+            "timestamp_ist": "2026-12-20 15:00:00",
+        },
+    )
+    assert r_hotel.status_code == 200
+    hotel_tx = repo.get_staged_transaction(r_hotel.json()["tx_ids"][0])
+    assert hotel_tx is not None
+    assert hotel_tx.category == "Lodging"
+
+    # Seed unlocked Misc, unlocked Travel & Lodging, and user-locked Misc rows.
+    repo.append_staged_transactions_batch(
+        [
+            StagedTransaction(
+                tx_id="tx-misc-paytm",
+                tx_datetime_ist="2026-12-23 22:22:33",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="PAYTM TRAVEL",
+                category="Misc / Uncategorized",
+                amount_subtotal=20.0,
+                amount_gross=20.0,
+                amount_net=20.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                is_locked_by_user=False,
+                updated_at_ist="2026-12-23 22:22:33",
+            ),
+            StagedTransaction(
+                tx_id="tx-misc-mcd",
+                tx_datetime_ist="2026-12-22 13:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="MC DONALDS",
+                category="Misc / Uncategorized",
+                amount_subtotal=250.0,
+                amount_gross=250.0,
+                amount_net=250.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                is_locked_by_user=False,
+                updated_at_ist="2026-12-22 13:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-old-travel",
+                tx_datetime_ist="2026-12-21 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="GRAND STAY INN",
+                category="Travel & Lodging",
+                amount_subtotal=3200.0,
+                amount_gross=3200.0,
+                amount_net=3200.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                is_locked_by_user=False,
+                updated_at_ist="2026-12-21 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-locked-misc",
+                tx_datetime_ist="2026-12-20 11:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="PAYTM TRAVEL",
+                category="Misc / Uncategorized",
+                amount_subtotal=50.0,
+                amount_gross=50.0,
+                amount_net=50.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                is_locked_by_user=True,
+                updated_at_ist="2026-12-20 11:00:00",
+            ),
+        ]
+    )
+
+    resp = client.post(
+        "/api/expenses/recategorize-misc",
+        headers={"Authorization": "Bearer tok-p1"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["scanned"] == 3
+    assert body["updated"] == 3
+    assert repo.get_staged_transaction("tx-misc-paytm").category == "Transport / Cab / Toll / Metro"
+    assert repo.get_staged_transaction("tx-misc-mcd").category == "Dining & Food"
+    assert repo.get_staged_transaction("tx-old-travel").category == "Lodging"
+    assert repo.get_staged_transaction("tx-locked-misc").category == "Misc / Uncategorized"

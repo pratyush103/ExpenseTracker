@@ -38,7 +38,7 @@ private val QUICK_CATEGORIES = listOf(
     "Utilities & Bills",
     "Shopping & Lifestyle",
     "Health & Pharmacy",
-    "Travel & Lodging",
+    "Lodging",
     "Misc / Uncategorized",
 )
 
@@ -94,7 +94,7 @@ fun QuickCashSheet(
 
             Text("Category", style = MaterialTheme.typography.labelMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                QUICK_CATEGORIES.take(5).forEach { cat ->
+                QUICK_CATEGORIES.forEach { cat ->
                     FilterChip(
                         selected = category == cat,
                         onClick = { category = cat },

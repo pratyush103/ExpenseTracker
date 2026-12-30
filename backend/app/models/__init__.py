@@ -312,3 +312,9 @@ class ReparsePendingResponse(BaseModel):
     dismissed_credits: int
     dismissed_non_expense: int = 0
     accounts_created: list[str] = Field(default_factory=list)
+
+
+class RecategorizeResponse(BaseModel):
+    scanned: int
+    updated: int
+    by_category: dict[str, int] = Field(default_factory=dict)

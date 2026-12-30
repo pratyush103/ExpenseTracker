@@ -75,6 +75,7 @@ private fun formatCardDate(ts: String): String {
 fun ActivityScreen(
     summary: SummaryDto?,
     recentItems: List<StagedTransactionDto>,
+    accountLabels: Map<String, String> = emptyMap(),
     summaryScope: String = "fy",
     onScopeChange: (String) -> Unit = {},
     selectedCategory: String? = null,
@@ -250,7 +251,7 @@ fun ActivityScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = tx.accountId ?: "Unassigned",
+                                text = tx.accountId?.let { accountLabels[it] ?: it } ?: "Unassigned",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                 maxLines = 1,

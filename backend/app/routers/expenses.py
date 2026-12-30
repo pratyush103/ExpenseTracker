@@ -13,6 +13,7 @@ from app.models.schemas import (
     AccountRecord,
     AuditLogEntry,
     ExpensePatchRequest,
+    RecategorizeResponse,
     ReparsePendingResponse,
     SourceChannel,
     StagedTransaction,
@@ -23,6 +24,7 @@ from app.repositories import ConflictError
 from app.services.tier1_parser import (
     build_auto_account,
     classify_non_expense_financial_sms,
+    detect_category,
     is_incoming_credit_only,
     parse_tier1_sms,
 )
@@ -239,6 +241,55 @@ def reparse_pending_expenses(
         dismissed_credits=dismissed_credits,
         dismissed_non_expense=dismissed_non_expense,
         accounts_created=created_ids,
+    )
+
+
+@router.post("/recategorize-misc", response_model=RecategorizeResponse)
+def recategorize_misc_expenses(
+    request: Request,
+    member_id: str = Depends(get_current_member),
+) -> RecategorizeResponse:
+    repo = request.app.state.repo
+    categories = repo.get_categories()
+    staged = repo.list_staged_transactions()
+    now_str = format_ist()
+
+    scanned = 0
+    updates: list[StagedTransaction] = []
+    by_category: dict[str, int] = {}
+
+    for tx in staged:
+        if tx.status == TxStatus.MERGED_AUTO or tx.is_locked_by_user:
+            continue
+        if tx.category not in {"Misc / Uncategorized", "Travel & Lodging"}:
+            continue
+        scanned += 1
+        new_cat = detect_category(tx.merchant_canonical, tx.notes, categories)
+        if tx.category == "Travel & Lodging" and new_cat == "Misc / Uncategorized":
+            new_cat = "Lodging"
+        if new_cat != tx.category:
+            tx.category = new_cat
+            tx.updated_at_ist = now_str
+            updates.append(tx)
+            by_category[new_cat] = by_category.get(new_cat, 0) + 1
+
+    if updates:
+        repo.update_staged_transactions_batch(updates)
+
+    repo.append_audit_log(
+        AuditLogEntry(
+            log_id=f"aud-{uuid.uuid4().hex[:10]}",
+            timestamp_ist=now_str,
+            component="expense-api",
+            action="RECATEGORIZE_MISC",
+            status="OK",
+            details=f"by={member_id} scanned={scanned} updated={len(updates)} counts={by_category}",
+        )
+    )
+    return RecategorizeResponse(
+        scanned=scanned,
+        updated=len(updates),
+        by_category=by_category,
     )
 
 

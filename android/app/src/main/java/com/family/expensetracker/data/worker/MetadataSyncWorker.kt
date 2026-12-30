@@ -30,17 +30,19 @@ class MetadataSyncWorker(
             if (accResp.isSuccessful) {
                 accResp.headers()["ETag"]?.let { prefs.accountsEtag = it }
                 accResp.body()?.let { list ->
-                    dao.upsertAccounts(
-                        list.map {
-                            CachedAccountEntity(
-                                accountId = it.accountId,
-                                displayName = it.displayName,
-                                owner = it.owner,
-                                paymentMode = it.paymentMode,
-                                priorityRank = it.priorityRank,
-                            )
-                        }
-                    )
+                    if (list.isNotEmpty()) {
+                        dao.replaceAccounts(
+                            list.map {
+                                CachedAccountEntity(
+                                    accountId = it.accountId,
+                                    displayName = it.displayName,
+                                    owner = it.owner,
+                                    paymentMode = it.paymentMode,
+                                    priorityRank = it.priorityRank,
+                                )
+                            }
+                        )
+                    }
                 }
             }
 
@@ -49,17 +51,19 @@ class MetadataSyncWorker(
             if (catResp.isSuccessful) {
                 catResp.headers()["ETag"]?.let { prefs.categoriesEtag = it }
                 catResp.body()?.let { list ->
-                    dao.upsertCategories(
-                        list.map {
-                            CachedCategoryEntity(
-                                categoryId = it.categoryId,
-                                categoryName = it.categoryName,
-                                colorKey = it.colorKey,
-                                lightHex = it.lightHex,
-                                darkHex = it.darkHex,
-                            )
-                        }
-                    )
+                    if (list.isNotEmpty()) {
+                        dao.replaceCategories(
+                            list.map {
+                                CachedCategoryEntity(
+                                    categoryId = it.categoryId,
+                                    categoryName = it.categoryName,
+                                    colorKey = it.colorKey,
+                                    lightHex = it.lightHex,
+                                    darkHex = it.darkHex,
+                                )
+                            }
+                        )
+                    }
                 }
             }
             Result.success()

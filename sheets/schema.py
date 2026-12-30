@@ -71,7 +71,7 @@ CATEGORY_COLORS: dict[str, dict[str, str]] = {
         "dark_hex": "#4DB6AC",
     },
     "cat_ochre": {
-        "category_name": "Travel & Lodging",
+        "category_name": "Lodging",
         "light_hex": "#B27A00",
         "dark_hex": "#FFD54F",
     },

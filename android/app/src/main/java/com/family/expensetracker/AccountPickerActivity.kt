@@ -66,6 +66,52 @@ fun formatDisplayDateTime(ts: String): String {
     return if (clean.count { it == ':' } >= 2) clean.substringBeforeLast(':') else clean
 }
 
+private val MEMBER_PREFIX_RE = Regex("^(?:pratyush|utkarsh|dipashri)\\s+", RegexOption.IGNORE_CASE)
+
+/**
+ * Removes redundant member-name prefixes ("Pratyush ", "Utkarsh ", "Dipashri ")
+ * and normalizes cash labels ("Pratyush Cash", "Business Petty Cash") to "Cash".
+ */
+fun cleanAccountDisplayName(displayName: String, paymentMode: String): String {
+    val stripped = displayName.trim().replace(MEMBER_PREFIX_RE, "").trim()
+    if (paymentMode.equals("CASH", ignoreCase = true)) {
+        val lower = stripped.lowercase()
+        if (lower == "cash" || lower == "business petty cash" || lower == "petty cash") {
+            return "Cash"
+        }
+    }
+    return stripped.ifBlank { displayName.trim() }
+}
+
+/**
+ * Filters accounts for the currently selected payer so only that payer's accounts
+ * (plus shared non-cash accounts like the business FASTag) are shown.
+ * When payer == "shared", shows shared accounts (including shared Cash).
+ */
+fun accountsForPayer(
+    accounts: List<CachedAccountEntity>,
+    payer: String,
+    selectedAccountId: String = "",
+): List<CachedAccountEntity> {
+    val p = payer.lowercase().trim()
+    return accounts
+        .filter { acc ->
+            val owner = acc.owner.lowercase().trim()
+            val isSelected = selectedAccountId.isNotBlank() && acc.accountId == selectedAccountId
+            if (p == "shared") {
+                owner == "shared" || isSelected
+            } else {
+                owner == p ||
+                    (owner == "shared" && !acc.paymentMode.equals("CASH", ignoreCase = true)) ||
+                    isSelected
+            }
+        }
+        .sortedWith(
+            compareBy<CachedAccountEntity> { if (it.paymentMode.equals("CASH", ignoreCase = true)) 0 else 1 }
+                .thenBy { it.priorityRank }
+        )
+}
+
 /**
  * Translucent clarification modal showing full transaction context (merchant, date/time, original SMS)
  * immediately from Intent extras while refreshing live transaction & account lists from the API.
@@ -141,7 +187,7 @@ class AccountPickerActivity : ComponentActivity() {
                                                 priorityRank = it.priorityRank,
                                             )
                                         }
-                                        db.metadataDao().upsertAccounts(mapped)
+                                        db.metadataDao().replaceAccounts(mapped)
                                         accounts = mapped.sortedBy { it.priorityRank }
                                     }
                                 }
@@ -162,7 +208,7 @@ class AccountPickerActivity : ComponentActivity() {
                                                 darkHex = it.darkHex,
                                             )
                                         }
-                                        db.metadataDao().upsertCategories(mapped)
+                                        db.metadataDao().replaceCategories(mapped)
                                         categories = mapped
                                     }
                                 }
@@ -273,7 +319,7 @@ class AccountPickerActivity : ComponentActivity() {
                                         CachedCategoryEntity("utilities", "Utilities & Bills", "cat_indigo", "#4C56A8", "#9FA8DA"),
                                         CachedCategoryEntity("shopping", "Shopping & Lifestyle", "cat_plum", "#8E4585", "#CE93D8"),
                                         CachedCategoryEntity("health", "Health & Pharmacy", "cat_teal", "#00796B", "#4DB6AC"),
-                                        CachedCategoryEntity("travel", "Travel & Lodging", "cat_ochre", "#B27A00", "#FFD54F"),
+                                        CachedCategoryEntity("lodging", "Lodging", "cat_ochre", "#B27A00", "#FFD54F"),
                                         CachedCategoryEntity("misc", "Misc / Uncategorized", "cat_slate", "#5C6B73", "#B0BEC5"),
                                     )
                                 } else categories
@@ -304,7 +350,21 @@ class AccountPickerActivity : ComponentActivity() {
                                 ).forEach { (id, label) ->
                                     FilterChip(
                                         selected = payer == id,
-                                        onClick = { payer = id },
+                                        onClick = {
+                                            payer = id
+                                            if (selectedAccountId.endsWith("_cash", ignoreCase = true)) {
+                                                selectedAccountId = "${id}_cash"
+                                                selectedMode = "CASH"
+                                            } else if (selectedAccountId.isNotBlank()) {
+                                                val currentAcc = accounts.firstOrNull { it.accountId == selectedAccountId }
+                                                if (currentAcc != null) {
+                                                    val accOwner = currentAcc.owner.lowercase().trim()
+                                                    if (accOwner != id && accOwner != "shared") {
+                                                        selectedAccountId = ""
+                                                    }
+                                                }
+                                            }
+                                        },
                                         label = { Text(label) },
                                     )
                                 }
@@ -314,20 +374,21 @@ class AccountPickerActivity : ComponentActivity() {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 val fallback = if (accounts.isEmpty()) {
                                     listOf(
-                                        CachedAccountEntity("p1_cash", "Pratyush Cash", "p1", "CASH", 10),
-                                        CachedAccountEntity("p2_cash", "Utkarsh Cash", "p2", "CASH", 11),
-                                        CachedAccountEntity("p3_cash", "Dipashri Cash", "p3", "CASH", 12),
-                                        CachedAccountEntity("shared_cash", "Business Petty Cash", "shared", "CASH", 13),
+                                        CachedAccountEntity("p1_cash", "Cash", "p1", "CASH", 10),
+                                        CachedAccountEntity("p2_cash", "Cash", "p2", "CASH", 11),
+                                        CachedAccountEntity("p3_cash", "Cash", "p3", "CASH", 12),
+                                        CachedAccountEntity("shared_cash", "Cash", "shared", "CASH", 13),
                                     )
                                 } else accounts
-                                fallback.forEach { acc ->
+                                val visibleAccounts = accountsForPayer(fallback, payer, selectedAccountId)
+                                visibleAccounts.forEach { acc ->
                                     FilterChip(
                                         selected = selectedAccountId == acc.accountId,
                                         onClick = {
                                             selectedAccountId = acc.accountId
                                             selectedMode = acc.paymentMode
                                         },
-                                        label = { Text(acc.displayName) },
+                                        label = { Text(cleanAccountDisplayName(acc.displayName, acc.paymentMode)) },
                                     )
                                 }
                             }
