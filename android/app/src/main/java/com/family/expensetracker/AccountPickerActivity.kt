@@ -28,6 +28,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
@@ -149,6 +150,7 @@ class AccountPickerActivity : ComponentActivity() {
                 var rawContextDisplay by remember { mutableStateOf(extraRawText) }
                 var amountText by remember { mutableStateOf(extraAmount?.let { "%.2f".format(it) }.orEmpty()) }
                 var category by remember { mutableStateOf(extraCategory.ifBlank { "Misc / Uncategorized" }) }
+                var applyToMerchant by remember { mutableStateOf(true) }
                 var isLoading by remember { mutableStateOf(true) }
                 var errorText by remember { mutableStateOf("") }
 
@@ -338,6 +340,32 @@ class AccountPickerActivity : ComponentActivity() {
                                         label = { Text(cat.categoryName.substringBefore(" /")) },
                                     )
                                 }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Apply to all past & future",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Text(
+                                        text = if (applyToMerchant) {
+                                            "Updates past transactions for this merchant & saves rule"
+                                        } else {
+                                            "Only updates this transaction"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = applyToMerchant,
+                                    onCheckedChange = { applyToMerchant = it },
+                                )
                             }
 
                             Text("Who Paid?", style = MaterialTheme.typography.labelMedium)
@@ -548,6 +576,7 @@ class AccountPickerActivity : ComponentActivity() {
                                                             merchantCanonical = merchantDisplay.trim().ifBlank { currentTx.merchantCanonical },
                                                             amountNet = amountText.toDoubleOrNull(),
                                                             status = "CONFIRMED",
+                                                            applyToMerchant = applyToMerchant,
                                                         ),
                                                     )
                                                 }

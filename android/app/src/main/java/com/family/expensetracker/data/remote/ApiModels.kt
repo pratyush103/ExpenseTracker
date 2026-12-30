@@ -129,6 +129,7 @@ data class ExpensePatchDto(
     val notes: String? = null,
     val status: String? = null,
     @SerialName("keep_both") val keepBoth: Boolean = false,
+    @SerialName("apply_to_merchant") val applyToMerchant: Boolean = true,
 )
 
 @Serializable
