@@ -39,6 +39,12 @@ _MERCHANT_AT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_TRANSFERRED_TO_RE = re.compile(
+    r"-?\s*transfer(?:red)?\s+to\s+([A-Za-z0-9][A-Za-z0-9 &.\-/']{1,45}?)"
+    r"(?:\.\s|\s+avl\b|\s+bal\b|\s+ref\b|$)",
+    re.IGNORECASE,
+)
+
 _YESBANK_PREPAID_RE = re.compile(
     r"yes\s*bank\s+prepaid\s+card\s+on\s+([A-Za-z0-9 &\-/]+?)(?:\s+bal:|\s+avl|\.|$)",
     re.IGNORECASE,
@@ -49,13 +55,44 @@ _INCOMING_CREDIT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_FUTURE_DEBIT_RE = re.compile(
+    r"\b(?:will\s+be|scheduled\s+to\s+be|to\s+be|likely\s+to\s+be)\s+(?:debited|deducted|charged)\b",
+    re.IGNORECASE,
+)
+
+_MANDATE_OR_COLLECT_RE = re.compile(
+    r"\b(?:upi[\s\-]*mandate|e[\s\-]*mandate|auto[\s\-]*pay\s+mandate|standing\s+instruction|"
+    r"collect\s+request|mandate\s+(?:has\s+been\s+|is\s+|successfully\s+)?(?:created|registered|modified|"
+    r"revoked|cancelled|paused|updated|deleted|request)|login\s+into.{0,40}to\s+authorize|"
+    r"approve\s+(?:the\s+)?(?:mandate|collect|request))\b",
+    re.IGNORECASE,
+)
+
+_PRE_DEBIT_NOTICE_RE = re.compile(
+    r"\b(?:pre[\s\-]*debit\s+notification|will\s+be\s+debited|scheduled\s+to\s+be\s+debited|"
+    r"upcoming\s+(?:auto[\s\-]*debit|emi|mandate|si))\b",
+    re.IGNORECASE,
+)
+
+_PAYMENT_DECLINED_RE = re.compile(
+    r"\b(?:(?:txn|transaction|payment)\s+(?:has\s+)?(?:failed|declined|unsuccessful)|"
+    r"declined\s+due\s+to|insufficient\s+(?:balance|funds)|could\s+not\s+be\s+processed)\b",
+    re.IGNORECASE,
+)
+
+_STATEMENT_OR_DUE_RE = re.compile(
+    r"\b(?:(?:total|minimum)\s+(?:amount\s+)?due|statement\s+(?:has\s+been\s+)?(?:generated|is\s+ready)|"
+    r"bill\s+is\s+due|payment\s+due\s+date)\b",
+    re.IGNORECASE,
+)
+
 _LAST4_RE = re.compile(
-    r"(?:a/c|acct?|account|card|xx+|ending(?:\s+with)?)\s*[\-*xX]*([A-Za-z0-9]{4})\b",
+    r"(?:a/c|acct?|account|card|xx+|ending(?:\s+with)?)\s*[\-*xX0-9]*?([A-Za-z0-9]{4})\b",
     re.IGNORECASE,
 )
 
 _NUMERIC_LAST4_RE = re.compile(
-    r"(?:a/c|acct?|account|card|xx+|ending(?:\s+with)?)\s*[\-*xX]*([0-9]{4})\b",
+    r"(?:a/c|acct?|account|card|xx+|ending(?:\s+with)?)\s*[\-*xX0-9]*?([0-9]{4})\b",
     re.IGNORECASE,
 )
 
@@ -67,14 +104,19 @@ _BANK_ISSUERS: list[tuple[tuple[str, ...], str, str]] = [
     (("irsms", "rwallet", "indian railway"), "rwallet", "Indian Railways RWallet"),
     (("hdfcbk", "hdfcbn", "hdfc"), "hdfc", "HDFC Bank"),
     (("icicib", "icicit", "icici"), "icici", "ICICI Bank"),
-    (("sbibnk", "sbiupi", "sbicrd", "sbiinb", "sbi card", "state bank"), "sbi", "SBI"),
+    (
+        ("sbibnk", "sbiupi", "sbicrd", "sbiinb", "cbssbi", "sbiyno", "sbiyono", "sbiips", "sbi card", "state bank", "-sbi"),
+        "sbi",
+        "SBI",
+    ),
     (("axisbk", "axis bank"), "axis", "Axis Bank"),
-    (("kotakb", "kotak"), "kotak", "Kotak Bank"),
+    (("kotakb", "kmbl", "kotak"), "kotak", "Kotak Bank"),
     (("idfcfb", "idfcft", "idfc"), "idfc", "IDFC FIRST"),
     (("indusb", "indusind"), "indusind", "IndusInd Bank"),
-    (("bobtxn", "bobsms", "bank of baroda"), "bob", "Bank of Baroda"),
-    (("canbnk", "canara"), "canara", "Canara Bank"),
-    (("unionb", "union bank"), "union", "Union Bank"),
+    (("bobtxn", "bobsms", "baroda", "bank of baroda"), "bob", "Bank of Baroda"),
+    (("canbnk", "cnrb", "canara"), "canara", "Canara Bank"),
+    (("unionb", "ubin", "union bank"), "union", "Union Bank"),
+    (("idbibk", "idbi"), "idbi", "IDBI Bank"),
     (("fedbnk", "federal bank"), "federal", "Federal Bank"),
     (("rblbnk", "rbl bank"), "rbl", "RBL Bank"),
     (("aubank", "au small"), "au", "AU Bank"),
@@ -178,6 +220,33 @@ def is_incoming_credit_only(raw_text: str) -> bool:
     """Return True for incoming credits/deposits that are NOT refunds/reversals."""
     text = " ".join(raw_text.strip().split())
     return bool(_INCOMING_CREDIT_RE.search(text)) and not bool(_REFUND_RE.search(text)) and not bool(_DEBIT_RE.search(text))
+
+
+def classify_non_expense_financial_sms(raw_text: str) -> str | None:
+    """Classify non-expense financial notices (mandates, collect requests, pre-debit, declined, due dates).
+
+    Returns a short reason tag when no actual money was debited/spent, or None for real transactions.
+    """
+    text = " ".join(raw_text.strip().split())
+    if not text:
+        return None
+
+    has_future_debit = bool(_FUTURE_DEBIT_RE.search(text))
+    # Remove future-debit phrases before checking whether an executed debit occurred.
+    executed_text = _FUTURE_DEBIT_RE.sub("", text)
+    has_executed_debit = bool(_DEBIT_RE.search(executed_text)) and not bool(
+        _PAYMENT_DECLINED_RE.search(text)
+    )
+
+    if _PRE_DEBIT_NOTICE_RE.search(text) and (has_future_debit or not has_executed_debit):
+        return "PRE_DEBIT_NOTICE"
+    if _PAYMENT_DECLINED_RE.search(text):
+        return "PAYMENT_DECLINED"
+    if _MANDATE_OR_COLLECT_RE.search(text) and not has_executed_debit:
+        return "MANDATE_OR_COLLECT"
+    if _STATEMENT_OR_DUE_RE.search(text) and not has_executed_debit:
+        return "STATEMENT_OR_DUE_NOTICE"
+    return None
 
 
 def extract_dlt_core(sender: str) -> str:
@@ -426,6 +495,8 @@ def parse_tier1_sms(
 
     if is_incoming_credit_only(text):
         return None
+    if classify_non_expense_financial_sms(text) is not None:
+        return None
 
     is_cc_bill = bool(_CC_BILL_PAYMENT_RE.search(text))
     is_refund = bool(_REFUND_RE.search(text)) and not is_cc_bill
@@ -453,6 +524,8 @@ def parse_tier1_sms(
         merchant = pm.group(1).strip() if pm else "Toll Plaza"
     elif is_cc_bill:
         merchant = "Credit Card Bill Payment"
+    elif (xfer_match := _TRANSFERRED_TO_RE.search(text)) is not None:
+        merchant = xfer_match.group(1).strip(" .,-")
     else:
         mm = _MERCHANT_AT_RE.search(text)
         merchant = mm.group(1).strip(" .,-") if mm else (sender or "Unknown Merchant")

@@ -426,6 +426,41 @@ class AccountPickerActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f),
                                 ) { Text("Confirm") }
                             }
+
+                            if (tx != null) {
+                                TextButton(
+                                    onClick = {
+                                        val currentTx = tx ?: return@TextButton
+                                        scope.launch {
+                                            val result = runCatching {
+                                                withContext(Dispatchers.IO) {
+                                                    val api = ApiClientFactory.create(applicationContext)
+                                                        ?: error("API not configured")
+                                                    api.patchExpense(
+                                                        txId = currentTx.txId,
+                                                        patch = ExpensePatchDto(
+                                                            updatedAtIst = currentTx.updatedAtIst,
+                                                            status = "MERGED_AUTO",
+                                                            notes = "Dismissed as non-expense",
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                            if (result.isSuccess) {
+                                                if (notifId != 0) {
+                                                    NotificationManagerCompat.from(applicationContext).cancel(notifId)
+                                                }
+                                                finish()
+                                            } else {
+                                                errorText = result.exceptionOrNull()?.message ?: "Dismiss failed"
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                                ) {
+                                    Text("Dismiss — Not an Expense")
+                                }
+                            }
                         }
                     }
                 }

@@ -39,15 +39,15 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 6
-    ota_latest_version_name: str = "1.1.4"
+    ota_latest_version_code: int = 7
+    ota_latest_version_name: str = "1.1.5"
     ota_download_url: str = (
-        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.4-test.1/app-release.apk"
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.5-test.1/app-release.apk"
     )
-    ota_sha256: str = "ae7450adbdae2e65d891427658061c1f23cfe67e1f9f348e6b5d28354f26d1c9"
+    ota_sha256: str = "4aeba2a7b9be13e6784cdcb1d126423d22fb48c94c94586e2d2dcdf3815b6ebb"
     ota_release_notes: str = (
-        "Fix receipt upload Drive quota & Gemini structured JSON format, fix concurrent Sheets SSL 500s, "
-        "default Activity to Full Tax Year (FY2026-27) with This Month toggle, and polish Settings layout."
+        "Ignore UPI mandate/collect/pre-debit/declined/due-date non-expense SMS, fix SBI CBSSBI 6-digit "
+        "account detection & Transferred-to merchant parsing, and add Not an Expense dismiss button."
     )
 
     # Limits

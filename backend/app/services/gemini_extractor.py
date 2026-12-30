@@ -67,6 +67,9 @@ def build_system_prompt(accounts: list[AccountRecord], categories: list[Category
         "7. OPTIONAL CHARGE RULE: Put discretionary service charges separately in optional_charge_amount; "
         "keep food/base total in amount_subtotal, GST in tax_amount, and printed Grand Total in amount_gross/amount_net.\n"
         "8. SMS/FASTag RULE: Ignore clipped prior amounts and available balance figures.\n"
+        "9. NON-EXPENSE RULE: If the input is only a UPI mandate creation/modification/revocation, "
+        "collect or approval request, pre-debit reminder, statement/due-date notice, declined/failed payment, "
+        "or incoming non-refund credit (no money actually spent), return an empty expenses array: {\"expenses\": []}.\n"
         f"Available Accounts: {acc_lines}\n"
         f"Available Categories: {cat_lines}\n"
     )

@@ -30,6 +30,7 @@ from app.services.reconciliation import compute_payload_sha256
 from app.services.tier1_parser import (
     bind_cash_account,
     build_auto_account,
+    classify_non_expense_financial_sms,
     is_incoming_credit_only,
     parse_tier1_sms,
     rank_accounts,
@@ -157,6 +158,38 @@ class IngestService:
                 details="Incoming credit (non-refund)",
             )
             return skip_event, [], [], audit, [], False, "", "SKIPPED_CREDIT"
+
+        # Skip non-expense financial notices (UPI mandates, collect requests, pre-debit, declined, due notices)
+        # without invoking Gemini or polluting Pending Review.
+        if (
+            request.source_channel in {SourceChannel.SMS, SourceChannel.NOTIFICATION, SourceChannel.GMAIL}
+            and not file_bytes
+        ):
+            non_exp_reason = classify_non_expense_financial_sms(request.raw_text)
+            if non_exp_reason is not None:
+                raw_event_id = f"raw-{uuid.uuid4().hex[:10]}"
+                skip_event = RawEventRecord(
+                    raw_event_id=raw_event_id,
+                    received_at_ist=now_str,
+                    source_channel=request.source_channel,
+                    logged_by=logged_by,
+                    payload_sha256=payload_hash,
+                    sender_or_origin=request.sender_or_origin,
+                    raw_text=request.raw_text,
+                    parse_tier=f"FILTER_NON_EXPENSE:{non_exp_reason}",
+                    status=RawEventStatus.SKIPPED_NON_EXPENSE,
+                    error_message=f"Non-expense financial SMS ({non_exp_reason})",
+                )
+                audit = AuditLogEntry(
+                    log_id=f"aud-{uuid.uuid4().hex[:10]}",
+                    timestamp_ist=now_str,
+                    component="expense-api",
+                    action="INGEST_NON_EXPENSE",
+                    raw_event_id=raw_event_id,
+                    dedup_outcome="SKIPPED_NON_EXPENSE",
+                    details=non_exp_reason,
+                )
+                return skip_event, [], [], audit, [], False, "", "SKIPPED_NON_EXPENSE"
 
         # Archive media to Drive when present (best-effort so personal Drive quota errors
         # on service accounts never block Gemini Tier-2 extraction).
@@ -485,7 +518,7 @@ class IngestService:
 
         status_str = (
             raw_event.status.value
-            if dedup_outcome in {"SKIPPED_EXACT_DUP", "SKIPPED_CREDIT"}
+            if dedup_outcome in {"SKIPPED_EXACT_DUP", "SKIPPED_CREDIT", "SKIPPED_NON_EXPENSE"}
             else (
                 TxStatus.PENDING_CLARIFICATION.value
                 if clarification_needed
@@ -519,6 +552,7 @@ class IngestService:
         processed = 0
         skipped_dups = 0
         skipped_credits = 0
+        skipped_non_expense = 0
         failed = 0
         needs_review = 0
 
@@ -550,6 +584,8 @@ class IngestService:
                 skipped_dups += 1
             elif dedup_outcome == "SKIPPED_CREDIT":
                 skipped_credits += 1
+            elif dedup_outcome == "SKIPPED_NON_EXPENSE":
+                skipped_non_expense += 1
             elif dedup_outcome == "FAILED":
                 failed += 1
             else:
@@ -574,6 +610,7 @@ class IngestService:
             processed=processed,
             skipped_dups=skipped_dups,
             skipped_credits=skipped_credits,
+            skipped_non_expense=skipped_non_expense,
             failed=failed,
             clarification_needed_count=needs_review,
         )
@@ -581,6 +618,7 @@ class IngestService:
             processed=processed,
             skipped_dups=skipped_dups,
             skipped_credits=skipped_credits,
+            skipped_non_expense=skipped_non_expense,
             failed=failed,
             clarification_needed_count=needs_review,
             tx_ids=[t.tx_id for t in all_staged],

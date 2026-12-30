@@ -263,6 +263,24 @@ class MainActivity : ComponentActivity() {
                                             }
                                         )
                                     },
+                                    onDismissNonExpense = { item ->
+                                        scope.launch {
+                                            val api = ApiClientFactory.create(context) ?: return@launch
+                                            runCatching {
+                                                withContext(Dispatchers.IO) {
+                                                    api.patchExpense(
+                                                        item.txId,
+                                                        ExpensePatchDto(
+                                                            updatedAtIst = item.updatedAtIst,
+                                                            status = "MERGED_AUTO",
+                                                            notes = "Dismissed as non-expense",
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                            refresh()
+                                        }
+                                    },
                                     onKeepBoth = { item ->
                                         scope.launch {
                                             val api = ApiClientFactory.create(context) ?: return@launch

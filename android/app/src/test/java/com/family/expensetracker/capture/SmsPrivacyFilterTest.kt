@@ -34,6 +34,9 @@ class SmsPrivacyFilterTest {
             "AX-BAJAJF" to "Your loan approved for Rs.2,00,000. Apply now!",
             "9900112233" to "Did you get the invoice for Rs.1987.00?",
             "VA-PNBSMS-S" to "A/c X0017 credited for INR 700.00 on 18-05-26 20:58:26 by UTKARSH thru UPI.AvlBal INR 907.58.-PNB",
+            "VD-SBIUPI-S" to "Dear Customer, You have received a UPI-Mandate collect request from JIO PLATFORMS LIMITED for Rs.13428.00. Login into Google Pay application to authorize. -SBI",
+            "VD-SBIUPI-S" to "UPI-Mandate successfully created towards Google Play for Rs550.00 -SBI",
+            "AD-HDFCBK-S" to "Pre-debit notification: Rs.999.00 will be debited from your A/c XX1234 on 05-01-27 for Netflix auto-pay mandate.",
         )
 
         assertTrue("Corpus must contain at least 20 messages", blocked.size >= 20)
@@ -53,6 +56,8 @@ class SmsPrivacyFilterTest {
             "VK-ICICIB" to "Thank you for your Credit Card payment of Rs.15000.00 towards card XX5678.",
             "JX-SBIUPI" to "Refund of INR 200.00 reversed to A/c XX9012 on 26-12-2026.",
             "BZ-AXISBK" to "Rs 450.50 spent on your Debit Card ending 4421 at Fuel Station.",
+            "AD-HDFCBK" to "Rs.550.00 debited from A/c XX1234 via UPI-Mandate towards Google Play on 24-10-26.",
+            "JD-CBSSBI-S" to "Your A/C XXXXX502261 Debited INR 50.00 on 04/10/26 -Transferred to PPF PENALTYA/C. Avl Balance INR 2,500.00-SBI",
         )
 
         allowed.forEach { (sender, body) ->

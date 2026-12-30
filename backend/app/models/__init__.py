@@ -28,6 +28,7 @@ class RawEventStatus(StrEnum):
     RECEIVED = "RECEIVED"
     PARSED = "PARSED"
     SKIPPED_EXACT_DUP = "SKIPPED_EXACT_DUP"
+    SKIPPED_NON_EXPENSE = "SKIPPED_NON_EXPENSE"
     FAILED = "FAILED"
     FAILED_MANUAL = "FAILED_MANUAL"
 
@@ -222,6 +223,7 @@ class BatchIngestResponse(BaseModel):
     processed: int
     skipped_dups: int
     skipped_credits: int = 0
+    skipped_non_expense: int = 0
     failed: int = 0
     clarification_needed_count: int
     tx_ids: list[str] = Field(default_factory=list)
@@ -307,4 +309,5 @@ class ReparsePendingResponse(BaseModel):
     confirmed: int
     updated_still_pending: int
     dismissed_credits: int
+    dismissed_non_expense: int = 0
     accounts_created: list[str] = Field(default_factory=list)

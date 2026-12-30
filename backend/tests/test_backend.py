@@ -411,8 +411,8 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 6
-    assert data["version_name"] == "1.1.4"
+    assert data["version_code"] == 7
+    assert data["version_name"] == "1.1.5"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
 
@@ -703,3 +703,154 @@ def test_receipt_upload_survives_drive_storage_quota_exceeded():
     assert tx.merchant_canonical == "Royal China VT"
     assert tx.amount_net == 1987.00
     assert tx.drive_file_url == ""
+
+
+def test_mandate_non_expense_filtering_and_sbi_cbssbi_six_digit_account():
+    # If Gemini were mistakenly called for a mandate, this extractor would fail the test.
+    class FailIfCalledGemini:
+        def extract(self, *args, **kwargs):
+            raise AssertionError("Gemini must not be called for non-expense mandate notices")
+
+    client, repo, _ = _make_client(gemini=FailIfCalledGemini())
+
+    # 1. UPI-Mandate collect request -> SKIPPED_NON_EXPENSE (0 staged txs, Gemini not called)
+    r_collect = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "VD-SBIUPI-S",
+            "raw_text": (
+                "Dear Customer, You have received a UPI-Mandate collect request from "
+                "JIO PLATFORMS LIMITED for Rs.13428.00. Login into Google Pay application to authorize. -SBI"
+            ),
+            "timestamp_ist": "2026-10-24 12:15:00",
+        },
+    )
+    assert r_collect.status_code == 200
+    assert r_collect.json()["status"] == RawEventStatus.SKIPPED_NON_EXPENSE.value
+    assert r_collect.json()["tx_ids"] == []
+
+    # 2. UPI-Mandate successfully created -> SKIPPED_NON_EXPENSE
+    r_created = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "VD-SBIUPI-S",
+            "raw_text": "UPI-Mandate successfully created towards Google Play for Rs550.00 -SBI",
+            "timestamp_ist": "2026-10-24 12:20:00",
+        },
+    )
+    assert r_created.status_code == 200
+    assert r_created.json()["status"] == RawEventStatus.SKIPPED_NON_EXPENSE.value
+    assert r_created.json()["tx_ids"] == []
+
+    # 3. Executed mandate debit -> real EXPENSE (NOT dropped!)
+    r_exec = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "AD-HDFCBK",
+            "raw_text": "Rs.550.00 debited from A/c XX1234 via UPI-Mandate towards Google Play on 24-10-26 12:25:00.",
+            "timestamp_ist": "2026-10-24 12:25:00",
+        },
+    )
+    assert r_exec.status_code == 200
+    assert r_exec.json()["status"] == TxStatus.CONFIRMED.value
+    assert len(r_exec.json()["tx_ids"]) == 1
+
+    # 4. Real SBI CBSSBI deduction with 6-digit masked account XXXXX502261 -> p1_sbi_bank_2261 + PPF PENALTYA/C
+    r_sbi = client.post(
+        "/api/ingest",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={
+            "source_channel": "SMS",
+            "sender_or_origin": "JD-CBSSBI-S",
+            "raw_text": (
+                "Your A/C XXXXX502261 Debited INR 50.00 on 04/10/26 -Transferred to "
+                "PPF PENALTYA/C. Avl Balance INR 2,500.00-SBI"
+            ),
+            "timestamp_ist": "2026-10-04 00:00:00",
+        },
+    )
+    assert r_sbi.status_code == 200
+    assert r_sbi.json()["status"] == TxStatus.CONFIRMED.value
+    sbi_tx = repo.get_staged_transaction(r_sbi.json()["tx_ids"][0])
+    assert sbi_tx is not None
+    assert sbi_tx.account_id == "p1_sbi_bank_2261"
+    assert sbi_tx.merchant_canonical == "PPF PENALTYA/C"
+    assert sbi_tx.amount_net == 50.0
+
+    # 5. Legacy pending mandate rows + pending CBSSBI row cleaned up by reparse-pending
+    repo.append_raw_event(
+        RawEventRecord(
+            raw_event_id="raw-mand-1",
+            received_at_ist="2023-10-24 00:00:00",
+            source_channel=SourceChannel.SMS,
+            logged_by="p1",
+            payload_sha256="hash-mand-1",
+            sender_or_origin="VD-SBIUPI-S",
+            raw_text="UPI-Mandate collect request received from JIO PLATFORMS LIMITED for Rs.13428.00. Login into Google Pay application to authorize. -SBI",
+            status=RawEventStatus.PARSED,
+        )
+    )
+    repo.append_raw_event(
+        RawEventRecord(
+            raw_event_id="raw-mand-2",
+            received_at_ist="2026-10-24 00:00:00",
+            source_channel=SourceChannel.SMS,
+            logged_by="p1",
+            payload_sha256="hash-mand-2",
+            sender_or_origin="VD-SBIUPI-S",
+            raw_text="UPI-Mandate successfully created towards Google Play for Rs550.00 -SBI",
+            status=RawEventStatus.PARSED,
+        )
+    )
+    repo.append_staged_transaction(
+        StagedTransaction(
+            tx_id="tx-mand-1",
+            tx_datetime_ist="2023-10-24 00:00:00",
+            indian_fy="FY2023-24",
+            month_key="2023-10",
+            merchant_canonical="Jio Platforms Limited",
+            category="Utilities & Bills",
+            amount_net=13428.0,
+            payer="p1",
+            logged_by="p1",
+            status=TxStatus.PENDING_CLARIFICATION,
+            merged_raw_event_ids=["raw-mand-1"],
+            updated_at_ist="2023-10-24 00:00:00",
+        )
+    )
+    repo.append_staged_transaction(
+        StagedTransaction(
+            tx_id="tx-mand-2",
+            tx_datetime_ist="2026-10-24 00:00:00",
+            indian_fy="FY2026-27",
+            month_key="2026-10",
+            merchant_canonical="Unknown Merchant",
+            category="Misc / Uncategorized",
+            amount_net=0.0,
+            payer="p1",
+            logged_by="p1",
+            status=TxStatus.PENDING_CLARIFICATION,
+            merged_raw_event_ids=["raw-mand-2"],
+            updated_at_ist="2026-10-24 00:00:00",
+        )
+    )
+    rp = client.post("/api/expenses/reparse-pending", headers={"Authorization": "Bearer tok-p1"})
+    assert rp.status_code == 200
+    assert rp.json()["dismissed_non_expense"] == 2
+    assert repo.get_staged_transaction("tx-mand-1").status == TxStatus.MERGED_AUTO
+    assert repo.get_staged_transaction("tx-mand-1").include_in_spend is False
+
+    # 6. Manual user dismiss PATCH(status="MERGED_AUTO") excludes from spend
+    patch_res = client.patch(
+        f"/api/expenses/{sbi_tx.tx_id}",
+        headers={"Authorization": "Bearer tok-p1"},
+        json={"updated_at_ist": sbi_tx.updated_at_ist, "status": "MERGED_AUTO"},
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["include_in_spend"] is False

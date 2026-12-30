@@ -45,6 +45,7 @@ fun PendingScreen(
     onSyncNow: () -> Unit,
     onOpenPastSms: () -> Unit,
     onPickAccount: (StagedTransactionDto) -> Unit,
+    onDismissNonExpense: (StagedTransactionDto) -> Unit,
     onKeepBoth: (StagedTransactionDto) -> Unit,
     onRefresh: () -> Unit,
 ) {
@@ -228,6 +229,13 @@ fun PendingScreen(
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text("Keep Both")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onDismissNonExpense(item) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Not an Expense")
                                 }
                             }
                         }

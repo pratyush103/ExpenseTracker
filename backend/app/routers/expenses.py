@@ -21,6 +21,7 @@ from app.models.schemas import (
 from app.repositories import ConflictError
 from app.services.tier1_parser import (
     build_auto_account,
+    classify_non_expense_financial_sms,
     is_incoming_credit_only,
     parse_tier1_sms,
 )
@@ -75,6 +76,7 @@ def reparse_pending_expenses(
     confirmed = 0
     updated_still_pending = 0
     dismissed_credits = 0
+    dismissed_non_expense = 0
     now_str = format_ist()
 
     for tx in staged:
@@ -105,6 +107,17 @@ def reparse_pending_expenses(
             tx.updated_at_ist = now_str
             updates.append(tx)
             dismissed_credits += 1
+            continue
+
+        non_exp_reason = classify_non_expense_financial_sms(raw_ev.raw_text)
+        if non_exp_reason is not None:
+            tx.status = TxStatus.MERGED_AUTO
+            tx.include_in_spend = False
+            tx.clarification_reason = ""
+            tx.notes = f"Non-expense financial SMS ({non_exp_reason}) | {snippet[:140]}"
+            tx.updated_at_ist = now_str
+            updates.append(tx)
+            dismissed_non_expense += 1
             continue
 
         parsed = parse_tier1_sms(
@@ -168,7 +181,8 @@ def reparse_pending_expenses(
             status="OK",
             details=(
                 f"by={member_id} scanned={scanned} confirmed={confirmed} "
-                f"dismissed_credits={dismissed_credits} accounts_created={len(created_ids)}"
+                f"dismissed_credits={dismissed_credits} dismissed_non_expense={dismissed_non_expense} "
+                f"accounts_created={len(created_ids)}"
             ),
         )
     )
@@ -177,6 +191,7 @@ def reparse_pending_expenses(
         confirmed=confirmed,
         updated_still_pending=updated_still_pending,
         dismissed_credits=dismissed_credits,
+        dismissed_non_expense=dismissed_non_expense,
         accounts_created=created_ids,
     )
 
@@ -281,6 +296,9 @@ def patch_expense(
     elif patch.status is not None:
         updated.status = patch.status
         if patch.status == TxStatus.CONFIRMED:
+            updated.clarification_reason = ""
+        elif patch.status == TxStatus.MERGED_AUTO:
+            updated.include_in_spend = False
             updated.clarification_reason = ""
     elif (
         updated.account_id
