@@ -411,8 +411,8 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 8
-    assert data["version_name"] == "1.1.6"
+    assert data["version_code"] == 9
+    assert data["version_name"] == "1.1.7"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
 

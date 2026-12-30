@@ -39,16 +39,16 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 8
-    ota_latest_version_name: str = "1.1.6"
+    ota_latest_version_code: int = 9
+    ota_latest_version_name: str = "1.1.7"
     ota_download_url: str = (
-        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.6-test.1/app-release.apk"
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.1.7-test.1/app-release.apk"
     )
-    ota_sha256: str = "70fb7e1ac5fb36d71211a29cc2978fec4ebb7ce1a49b05bb36aa7b402da50103"
+    ota_sha256: str = "e1af9f52b379f658e2bf3f5b98924f168950f06c1c7e5e772fd42df250380f49"
     ota_release_notes: str = (
-        "Interactive category filtering (tap pie slices or legend, highlight selected & dim others), "
-        "true chronological date sorting + dates on cards, click any transaction for SMS reference "
-        "& retagging, ISO date-only fix, and expanded Indian merchant categories."
+        "Paytm Travel & transit now map to Transport, replaced Travel & Lodging with Lodging "
+        "(for hotels/stays), expanded Indian merchant keywords + /recategorize-misc, and cleaned up "
+        "Which Account? to strip redundant member prefixes and filter by selected payer."
     )
 
     # Limits
