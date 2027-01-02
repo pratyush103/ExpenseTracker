@@ -191,6 +191,8 @@ fun ActivityScreen(
     onCustomRangeChange: (startIso: String, endIso: String) -> Unit = { _, _ -> },
     selectedCategory: String? = null,
     onCategorySelect: (String?) -> Unit = {},
+    selectedMember: String? = null,
+    onMemberSelect: (String?) -> Unit = {},
     sortBy: String = "date",
     sortDir: String = "desc",
     onSortChange: (String, String) -> Unit = { _, _ -> },
@@ -226,23 +228,39 @@ fun ActivityScreen(
         ),
         label = "skeleton_alpha",
     )
-    val displayedItems = remember(recentItems, selectedCategory, sortBy, sortDir) {
-        val filtered = recentItems.filter {
-            selectedCategory == null || it.category.equals(selectedCategory, ignoreCase = true)
+    val selectedMemberName = remember(summary, selectedMember) {
+        selectedMember?.let { sel ->
+            summary?.byMember?.firstOrNull { it.memberId.equals(sel, ignoreCase = true) }?.displayName
+                ?: sel.uppercase()
+        }
+    }
+    val displayedItems = remember(recentItems, selectedCategory, selectedMember, sortBy, sortDir) {
+        val knownMembers = setOf("p1", "p2", "p3")
+        val filtered = recentItems.filter { tx ->
+            val catOk = selectedCategory == null || tx.category.equals(selectedCategory, ignoreCase = true)
+            val memOk = when {
+                selectedMember == null -> true
+                selectedMember.equals("shared", ignoreCase = true) ->
+                    tx.payer.lowercase(Locale.ROOT) !in knownMembers
+                else -> tx.payer.equals(selectedMember, ignoreCase = true)
+            }
+            catOk && memOk
         }
         sortTransactions(filtered, sortBy, sortDir)
     }
 
-    val totalKnownCount = remember(summary, selectedCategory, searchQuery, displayedItems.size, hasMore) {
+    val totalKnownCount = remember(summary, selectedCategory, selectedMember, searchQuery, displayedItems.size, hasMore) {
         if (searchQuery.isNotBlank()) {
             return@remember displayedItems.size
         }
-        val fromSummary = if (selectedCategory != null) {
-            summary?.byCategory?.firstOrNull {
+        val fromSummary = when {
+            selectedCategory != null -> summary?.byCategory?.firstOrNull {
                 it.categoryName.equals(selectedCategory, ignoreCase = true)
             }?.txCount
-        } else {
-            summary?.byMember?.sumOf { it.txCount }
+            selectedMember != null -> summary?.byMember?.firstOrNull {
+                it.memberId.equals(selectedMember, ignoreCase = true)
+            }?.txCount
+            else -> summary?.byMember?.sumOf { it.txCount }
         }
         if (fromSummary != null && fromSummary > displayedItems.size) fromSummary else displayedItems.size
     }
@@ -322,11 +340,29 @@ fun ActivityScreen(
                     ),
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Business Spend (${summary?.period ?: "Current Month"})",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = buildString {
+                                    append("Business Spend (${summary?.period ?: "Current Month"})")
+                                    if (selectedMemberName != null) append(" • $selectedMemberName")
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (selectedMember != null) {
+                                TextButton(onClick = { onMemberSelect(null) }) {
+                                    Text(
+                                        text = "Show All",
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = formatInr(summary?.totalNetSpendInr ?: 0.0),
@@ -405,6 +441,8 @@ fun ActivityScreen(
             } else {
                 MemberSpendBarCard(
                     members = summary?.byMember.orEmpty(),
+                    selectedMember = selectedMember,
+                    onMemberSelect = onMemberSelect,
                 )
             }
         }

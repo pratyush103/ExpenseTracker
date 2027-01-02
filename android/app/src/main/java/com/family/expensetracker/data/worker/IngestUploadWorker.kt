@@ -20,6 +20,7 @@ import com.family.expensetracker.notification.ClarificationNotifier
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import retrofit2.HttpException
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -76,6 +77,12 @@ class IngestUploadWorker(
                         )
                     }
                 }
+            } catch (e: HttpException) {
+                if (e.code() == 401) {
+                    return Result.failure()
+                }
+                chunk.forEach { dao.incrementRetry(it.id) }
+                anyFailed = true
             } catch (_: Exception) {
                 chunk.forEach { dao.incrementRetry(it.id) }
                 anyFailed = true
@@ -125,6 +132,12 @@ class IngestUploadWorker(
                         )
                     }
                 }
+            } catch (e: HttpException) {
+                if (e.code() == 401) {
+                    return Result.failure()
+                }
+                dao.incrementRetry(item.id)
+                anyFailed = true
             } catch (_: Exception) {
                 dao.incrementRetry(item.id)
                 anyFailed = true

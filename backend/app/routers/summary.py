@@ -21,6 +21,7 @@ def get_summary(
     fy: str | None = Query(default=None, description="Indian FY e.g. FY2026-27"),
     start_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    payer: str | None = Query(default=None, description="Optional member filter: p1/p2/p3/shared"),
     _member: str = Depends(get_current_member),
     settings: Settings = Depends(get_settings),
 ) -> SummaryResponse:
@@ -32,6 +33,7 @@ def get_summary(
     use_custom_range = bool(start_date or end_date)
     target_fy = fy or indian_fy(now)
     target_month = None if use_custom_range else (month if month else (None if fy else month_key(now)))
+    payer_filter = payer.strip().lower() if payer and payer.strip() else None
 
     pending_count = sum(
         1
@@ -77,6 +79,20 @@ def get_summary(
         tax = round(sign * tx.tax_amount, 2)
         net = round(sign * tx.amount_net, 2)
 
+        member_key = tx.payer if tx.payer in settings.members else "shared"
+        mt = member_totals[member_key]
+        mt["sub"] = float(mt["sub"]) + sub
+        mt["tax"] = float(mt["tax"]) + tax
+        mt["net"] = float(mt["net"]) + net
+        mt["count"] = int(mt["count"]) + 1
+
+        if payer_filter is not None:
+            if payer_filter == "shared":
+                if member_key != "shared":
+                    continue
+            elif member_key.lower() != payer_filter:
+                continue
+
         total_sub += sub
         total_tax += tax
         total_net += net
@@ -86,13 +102,6 @@ def get_summary(
         ct["tax"] = float(ct["tax"]) + tax
         ct["net"] = float(ct["net"]) + net
         ct["count"] = int(ct["count"]) + 1
-
-        member_key = tx.payer if tx.payer in settings.members else "shared"
-        mt = member_totals[member_key]
-        mt["sub"] = float(mt["sub"]) + sub
-        mt["tax"] = float(mt["tax"]) + tax
-        mt["net"] = float(mt["net"]) + net
-        mt["count"] = int(mt["count"]) + 1
 
     by_category: list[CategoryRollup] = []
     for cat_name, totals in cat_totals.items():

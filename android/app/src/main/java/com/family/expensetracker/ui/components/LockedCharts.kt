@@ -246,10 +246,15 @@ fun CategoryDonutCard(
 @Composable
 fun MemberSpendBarCard(
     members: List<MemberRollupDto>,
+    selectedMember: String? = null,
+    onMemberSelect: (String?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalChartPalette.current
     val maxSpend = max(members.maxOfOrNull { it.netSpendInr } ?: 0.0, 1.0)
+    val selectedName = selectedMember?.let { sel ->
+        members.firstOrNull { it.memberId.equals(sel, ignoreCase = true) }?.displayName ?: sel.uppercase()
+    }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -257,16 +262,48 @@ fun MemberSpendBarCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "Business Spend by Member",
-                style = MaterialTheme.typography.titleMedium,
-            )
+            Column {
+                Text(
+                    text = "Business Spend by Member",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = if (selectedName != null) {
+                        "Filtering: $selectedName • tap again to show all"
+                    } else {
+                        "Tap a member to filter totals, categories & transactions"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             members.forEach { member ->
+                val isSelected = selectedMember != null &&
+                    selectedMember.equals(member.memberId, ignoreCase = true)
+                val rowAlpha = when {
+                    selectedMember == null -> 1f
+                    isSelected -> 1f
+                    else -> 0.35f
+                }
                 val fraction = (member.netSpendInr / maxSpend).coerceIn(0.0, 1.0).toFloat()
                 val color = palette.colorForMember(member.memberId)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (isSelected) color.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                        )
+                        .clickable {
+                            onMemberSelect(if (isSelected) null else member.memberId)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .graphicsLayer { alpha = rowAlpha },
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -281,12 +318,17 @@ fun MemberSpendBarCard(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "${member.displayName} (${member.txCount})",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                ),
                             )
                         }
                         Text(
                             text = formatInr(member.netSpendInr),
-                            style = TabularAmountStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
+                            style = TabularAmountStyle.copy(
+                                fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            ),
                         )
                     }
                     Box(

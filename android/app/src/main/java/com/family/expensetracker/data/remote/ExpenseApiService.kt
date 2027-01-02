@@ -50,6 +50,7 @@ interface ExpenseApiService {
         @Query("start_date") startDate: String? = null,
         @Query("end_date") endDate: String? = null,
         @Query("category") category: String? = null,
+        @Query("payer") payer: String? = null,
         @Query("q") q: String? = null,
         @Query("sort_by") sortBy: String = "date",
         @Query("sort_dir") sortDir: String = "desc",
@@ -89,6 +90,7 @@ interface ExpenseApiService {
         @Query("fy") fy: String? = null,
         @Query("start_date") startDate: String? = null,
         @Query("end_date") endDate: String? = null,
+        @Query("payer") payer: String? = null,
     ): SummaryDto
 
     @GET("api/ota/version")

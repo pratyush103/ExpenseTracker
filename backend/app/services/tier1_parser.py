@@ -39,6 +39,51 @@ _MERCHANT_AT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_IGNORE_IF_PAID_RE = re.compile(
+    r"\b(?:pls\.?|please\s+)?ignore\s+if\s+(?:already\s+)?paid\b.*",
+    re.IGNORECASE,
+)
+
+_FUTURE_REFUND_RE = re.compile(
+    r"\b(?:if\s+(?:your\s+account\s+has\s+been\s+)?debited.*|will\s+be\s+(?:refunded|reversed).*)",
+    re.IGNORECASE,
+)
+
+_IT_REFUND_CREDIT_RE = re.compile(
+    r"\bit\s+refund\b.*\bcredited\b",
+    re.IGNORECASE,
+)
+
+_DATE_ON_TOKEN_RE = re.compile(
+    r"\bon\s+\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4}\b",
+    re.IGNORECASE,
+)
+
+_BILL_PAID_RE = re.compile(
+    r"bill\s+paid!\s*([A-Za-z0-9][A-Za-z0-9 &.\-/]{1,40}?)\s+bill\b",
+    re.IGNORECASE,
+)
+
+_CARD_SPEND_AT_RE = re.compile(
+    r"spent\s+on\s+(?:your\s+)?[^.]{0,50}?card[^.]{0,25}?\bat\s+([A-Za-z0-9][A-Za-z0-9 &.\-/']{1,45}?)(?:\s+on\s+\d|\s+ref\b|\.|$)",
+    re.IGNORECASE,
+)
+
+_HDFC_INFO_RE = re.compile(
+    r"\binfo:\s*([^.]+?)(?:\.\s*avl\b|\s+avl\b|$)",
+    re.IGNORECASE,
+)
+
+_ICICI_INFO_RE = re.compile(
+    r"\binfo([A-Za-z][A-Za-z0-9*.\-/ ]{1,40}?)(?:\.\s*avl\b|\s+avl\b|\.\s*to\s+dispute|$)",
+    re.IGNORECASE,
+)
+
+_HDFC_ONLINE_RE = re.compile(
+    r"\bfor\s+(money\s+transfer|neft\s+t(?:ransaction|xn)|rtgs\s+t(?:ransaction|xn)|imps\s+t(?:ransaction|xn))\s+via\s+hdfc\b",
+    re.IGNORECASE,
+)
+
 _TRANSFERRED_TO_RE = re.compile(
     r"-?\s*transfer(?:red)?\s+to\s+([A-Za-z0-9][A-Za-z0-9 &.\-/']{1,45}?)"
     r"(?:\.\s|\s+avl\b|\s+bal\b|\s+ref\b|$)",
@@ -76,13 +121,17 @@ _PRE_DEBIT_NOTICE_RE = re.compile(
 
 _PAYMENT_DECLINED_RE = re.compile(
     r"\b(?:(?:txn|transaction|payment)\s+(?:has\s+)?(?:failed|declined|unsuccessful)|"
+    r"(?:was|is|has\s+been)\s+(?:unsuccessful|failed|declined)|"
+    r"(?:payment|txn|transaction).{0,80}\b(?:failed|declined|unsuccessful)|"
     r"declined\s+due\s+to|insufficient\s+(?:balance|funds)|could\s+not\s+be\s+processed)\b",
     re.IGNORECASE,
 )
 
 _STATEMENT_OR_DUE_RE = re.compile(
-    r"\b(?:(?:total|minimum)\s+(?:amount\s+)?due|statement\s+(?:has\s+been\s+)?(?:generated|is\s+ready)|"
-    r"bill\s+is\s+due|payment\s+due\s+date)\b",
+    r"\b(?:(?:total|minimum|min\.?)\s+(?:amount\s+)?due|statement\s+(?:has\s+been\s+)?(?:generated|is\s+ready)|"
+    r"bill\s+is\s+due|payment\s+due\s+date|new\s+bill\s+alert|pay\s+now!?|last\s+day\s+to\s+pay|"
+    r"amount\s+payable\s+is|\bis\s+due\s+on\b|\bdue\s+by\b|"
+    r"outstanding\s+of\s+(?:rs\.?|inr|₹).{0,60}\bis\s+due\b)",
     re.IGNORECASE,
 )
 
@@ -166,7 +215,10 @@ _ISO_DATETIME_RE = re.compile(
 )
 
 _SECURITY_DISCLAIMER_RE = re.compile(
-    r"\b(?:not\s+u\s*\?|if\s+not\s+(?:done\s+by\s+)?you|fwd\s+this\s+sms|to\s+block\s+upi).*$",
+    r"(?:\bnot\s+(?:u|you)\s*\?|\btrxn\.?\s*not\s+done\s+by\s+you\??|"
+    r"\bif\s+not\s+(?:done\s+by\s+)?you|\bto\s+dispute\s+call\b|"
+    r"\bcall\s+us\s+on\s+\d+|\bfwd\s+this\s+sms|\bto\s+block\s+upi|"
+    r"\bsms\s+block\b|\breport\s+at\s+https?://).*$",
     re.IGNORECASE,
 )
 
@@ -308,8 +360,23 @@ _BUILTIN_CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 _CC_BILL_PAYMENT_RE = re.compile(
-    r"(?:credit\s*card\s*(?:bill\s*)?payment|payment\s*(?:of\s*.{0,20})?received\s*(?:towards|for)\s*(?:your\s*)?(?:credit\s*)?card|"
-    r"thank\s*you\s*for\s*(?:your\s*)?payment\s*towards\s*(?:credit\s*)?card|bill\s*pay.*credit\s*card)",
+    r"(?:credit\s*card\s*(?:bill\s*)?(?:pay|payment|autopay|auto[\s\-]*pay)|"
+    r"sbi\s*card\s*bill\b|"
+    r"sbicard[\-\s]*billpay|"
+    r"sbic00000natdn|"
+    r"payment\s+to\s+sbi\s*cards?|"
+    r"\bsi\s+[a-z0-9]+\s+sbi\s*car|"
+    r"bill\s+paid!\s*(?:sbic[0-9a-z]*|sbi\s*card|(?:hdfc|icici|axis|kotak|idfc|amex)\s*(?:bank\s*)?credit\s*card)|"
+    r"payment\s*(?:of\s*.{0,25})?(?:received|made)\s*(?:towards|for)\s*(?:your\s*)?(?:credit\s*)?card|"
+    r"thank\s*you\s*for\s*(?:your\s*)?payment\s*towards\s*(?:credit\s*)?card|"
+    r"(?:bill\s*pay|cred\s*club|cred\s*pay).*credit\s*card)",
+    re.IGNORECASE,
+)
+
+_INVESTMENT_TRANSFER_RE = re.compile(
+    r"(?:info:\s*fd\s+through\b|\bfixed\s+deposit\b|\brecurring\s+deposit\b|"
+    r"\bbuy\s+rbi\s+bonds?\b|\brbi\s+bonds?\b|infoeba\*ipo\b|\btowards\s+allotment\b|"
+    r"\bipo\s+allotment\b|\bmutual\s+fund\b)",
     re.IGNORECASE,
 )
 
@@ -363,7 +430,10 @@ def _extract_primary_amount(text: str) -> float | None:
 def is_incoming_credit_only(raw_text: str) -> bool:
     """Return True for incoming credits/deposits that are NOT refunds/reversals."""
     text = " ".join(raw_text.strip().split())
-    return bool(_INCOMING_CREDIT_RE.search(text)) and not bool(_REFUND_RE.search(text)) and not bool(_DEBIT_RE.search(text))
+    if _IT_REFUND_CREDIT_RE.search(text):
+        return True
+    cleaned = _IGNORE_IF_PAID_RE.sub("", _FUTURE_REFUND_RE.sub("", text))
+    return bool(_INCOMING_CREDIT_RE.search(cleaned)) and not bool(_REFUND_RE.search(cleaned)) and not bool(_DEBIT_RE.search(cleaned))
 
 
 def classify_non_expense_financial_sms(raw_text: str) -> str | None:
@@ -375,20 +445,23 @@ def classify_non_expense_financial_sms(raw_text: str) -> str | None:
     if not text:
         return None
 
-    has_future_debit = bool(_FUTURE_DEBIT_RE.search(text))
-    # Remove future-debit phrases before checking whether an executed debit occurred.
-    executed_text = _FUTURE_DEBIT_RE.sub("", text)
-    has_executed_debit = bool(_DEBIT_RE.search(executed_text)) and not bool(
-        _PAYMENT_DECLINED_RE.search(text)
-    )
+    # Strip trailing disclaimers so "Ignore if paid" never counts as a debit
+    # and "will be refunded" never disguises an unsuccessful bill payment.
+    stripped_disclaimers = _IGNORE_IF_PAID_RE.sub("", _FUTURE_REFUND_RE.sub("", text))
 
-    if _PRE_DEBIT_NOTICE_RE.search(text) and (has_future_debit or not has_executed_debit):
-        return "PRE_DEBIT_NOTICE"
     if _PAYMENT_DECLINED_RE.search(text):
         return "PAYMENT_DECLINED"
-    if _MANDATE_OR_COLLECT_RE.search(text) and not has_executed_debit:
+
+    has_future_debit = bool(_FUTURE_DEBIT_RE.search(stripped_disclaimers))
+    # Remove future-debit phrases before checking whether an executed debit occurred.
+    executed_text = _FUTURE_DEBIT_RE.sub("", stripped_disclaimers)
+    has_executed_debit = bool(_DEBIT_RE.search(executed_text))
+
+    if _PRE_DEBIT_NOTICE_RE.search(stripped_disclaimers) and (has_future_debit or not has_executed_debit):
+        return "PRE_DEBIT_NOTICE"
+    if _MANDATE_OR_COLLECT_RE.search(stripped_disclaimers) and not has_executed_debit:
         return "MANDATE_OR_COLLECT"
-    if _STATEMENT_OR_DUE_RE.search(text) and not has_executed_debit:
+    if _STATEMENT_OR_DUE_RE.search(stripped_disclaimers) and not has_executed_debit:
         return "STATEMENT_OR_DUE_NOTICE"
     return None
 
@@ -433,13 +506,13 @@ def _detect_payment_mode(text: str, sender: str) -> PaymentMode | None:
         return PaymentMode.WALLET
     if "upi" in lower or "vpa" in lower or "gpay" in lower or "phonepe" in lower:
         return PaymentMode.UPI
-    if "sbicrd" in lower or "credit card" in lower or "cc xx" in lower or "card ending" in lower or re.search(r"\bcc\b", lower):
+    if "sbicrd" in lower or "credit card" in lower or re.search(r"\bcc\s*xx", lower) or "card ending" in lower or re.search(r"\bcc\b", lower):
         return PaymentMode.CREDIT_CARD
     if "debit card" in lower or "pos " in lower:
         return PaymentMode.DEBIT_CARD
     if "netbanking" in lower or "neft" in lower or "imps" in lower or "rtgs" in lower:
         return PaymentMode.NETBANKING
-    if "a/c" in lower or "acct" in lower or "account" in lower:
+    if "a/c" in lower or "acct" in lower or "account" in lower or re.search(r"\bacc\b", lower):
         return PaymentMode.UPI if "upi" in lower else PaymentMode.NETBANKING
     if "cash" in lower:
         return PaymentMode.CASH
@@ -647,11 +720,13 @@ def parse_tier1_sms(
     if classify_non_expense_financial_sms(text) is not None:
         return None
 
-    is_cc_bill = bool(_CC_BILL_PAYMENT_RE.search(text))
-    is_refund = bool(_REFUND_RE.search(text)) and not is_cc_bill
-    is_debit = bool(_DEBIT_RE.search(text))
+    cleaned_for_flags = _IGNORE_IF_PAID_RE.sub("", _FUTURE_REFUND_RE.sub("", text))
+    is_cc_bill = bool(_CC_BILL_PAYMENT_RE.search(cleaned_for_flags))
+    is_investment = bool(_INVESTMENT_TRANSFER_RE.search(cleaned_for_flags)) and not is_cc_bill
+    is_refund = bool(_REFUND_RE.search(cleaned_for_flags)) and not is_cc_bill and not is_investment
+    is_debit = bool(_DEBIT_RE.search(cleaned_for_flags))
 
-    if not (is_cc_bill or is_refund or is_debit):
+    if not (is_cc_bill or is_investment or is_refund or is_debit):
         return None
 
     amount = _extract_primary_amount(text)
@@ -661,28 +736,83 @@ def parse_tier1_sms(
     fallback_ist = fallback_timestamp_ist or format_ist()
     tx_dt = _extract_datetime_ist(text, fallback_ist)
     payment_mode = _detect_payment_mode(text, sender)
+    sanitized = _SECURITY_DISCLAIMER_RE.sub("", _IGNORE_IF_PAID_RE.sub("", text)).strip()
+    lower_sanitized = sanitized.lower()
+    issuer = detect_bank_issuer(sender, text)
+    bank_label = issuer[1] if issuer else ""
 
     merchant = ""
-    yesbank_match = _YESBANK_PREPAID_RE.search(text)
+    yesbank_match = _YESBANK_PREPAID_RE.search(sanitized)
     if yesbank_match:
         merchant = yesbank_match.group(1).strip(" .,-")
-    elif "rwallet" in text.lower():
+    elif "rwallet" in lower_sanitized:
         merchant = "Indian Railways RWallet"
     elif payment_mode == PaymentMode.FASTAG:
-        pm = _FASTAG_PLAZA_RE.search(text)
+        pm = _FASTAG_PLAZA_RE.search(sanitized)
         merchant = pm.group(1).strip() if pm else "Toll Plaza"
     elif is_cc_bill:
-        merchant = "Credit Card Bill Payment"
-    elif (xfer_match := _TRANSFERRED_TO_RE.search(text)) is not None:
+        merchant = "SBI Card Bill Payment" if "sbi" in lower_sanitized else "Credit Card Bill Payment"
+    elif is_investment:
+        if "fd through" in lower_sanitized:
+            entity_match = re.search(r"fd\s+through[^:]*:\s*([A-Za-z0-9 &.\-]{2,40})", sanitized, re.IGNORECASE)
+            if entity_match:
+                merchant = f"FD - {entity_match.group(1).strip(' .,-')}"
+            else:
+                merchant = "Fixed Deposit"
+        elif "rbi bond" in lower_sanitized:
+            merchant = "RBI Bonds"
+        elif "ipo" in lower_sanitized or "allotment" in lower_sanitized:
+            co_match = re.search(r"against\s+(?:the\s+)?([A-Za-z0-9 &.\-]{2,40}?)(?:\s+on\s+\d|\s+towards|\.)", sanitized, re.IGNORECASE)
+            merchant = f"IPO Allotment - {co_match.group(1).strip(' .,-')}" if co_match else "IPO Allotment"
+        else:
+            merchant = "Investment Transfer"
+    elif (bill_paid_match := _BILL_PAID_RE.search(sanitized)) is not None:
+        merchant = bill_paid_match.group(1).strip(" .,-")
+    elif (card_spend_match := _CARD_SPEND_AT_RE.search(sanitized)) is not None:
+        merchant = card_spend_match.group(1).strip(" .,-")
+    elif (hdfc_info_match := _HDFC_INFO_RE.search(sanitized)) is not None:
+        info_val = hdfc_info_match.group(1).strip(" .,-")
+        info_val = re.sub(r"[-:\s]*X{4,}\d+$", "", info_val).strip(" .,-")
+        if "import bill" in info_val.lower():
+            cleaned_imp = re.sub(r"^(?:direct|advance)\s+payment\s+of\s+import\s+bill[-\s]*", "", info_val, flags=re.IGNORECASE).strip(" .,-")
+            merchant = f"Import Bill - {cleaned_imp[:40]}" if cleaned_imp else "Import Bill Payment"
+        else:
+            merchant = info_val[:50] if info_val else (f"{bank_label} Debit" if bank_label else "Bank Debit")
+    elif (icici_info_match := _ICICI_INFO_RE.search(sanitized)) is not None:
+        info_val = icici_info_match.group(1).strip(" .,-")
+        merchant = f"ICICI {info_val}"[:50]
+    elif (hdfc_online_match := _HDFC_ONLINE_RE.search(sanitized)) is not None:
+        purpose = hdfc_online_match.group(1).strip().title()
+        merchant = f"HDFC Online {purpose}"
+    elif "challan payment" in lower_sanitized and "itd" in lower_sanitized:
+        merchant = "Income Tax Challan (ITD)"
+    elif "cpin" in lower_sanitized and "gstn" in lower_sanitized:
+        merchant = "GST Payment (GSTN)"
+    elif (xfer_match := _TRANSFERRED_TO_RE.search(sanitized)) is not None:
         merchant = xfer_match.group(1).strip(" .,-")
     else:
-        sanitized_text = _SECURITY_DISCLAIMER_RE.sub("", text).strip()
-        mm = _MERCHANT_AT_RE.search(sanitized_text)
-        merchant = mm.group(1).strip(" .,-") if mm else (sender or "Unknown Merchant")
-        merchant = re.sub(r"\s+(?:thru|via)$", "", merchant, flags=re.IGNORECASE).strip()
+        for_match = _DATE_ON_TOKEN_RE.sub("", sanitized).strip()
+        mm = _MERCHANT_AT_RE.search(for_match)
+        candidate = mm.group(1).strip(" .,-") if mm else ""
+        candidate = re.sub(r"\s+(?:thru|via)$", "", candidate, flags=re.IGNORECASE).strip()
+        is_bad_candidate = (
+            not candidate
+            or not any(ch.isalpha() for ch in candidate)
+            or bool(re.match(r"^(?:your\s+(?:a/c|acct?|account|sbi\s+credit\s+card|credit\s+card)|\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4})$", candidate, re.IGNORECASE))
+            or "for dispute" in candidate.lower()
+            or "new bal" in candidate.lower()
+        )
+        if not is_bad_candidate:
+            merchant = candidate
+        elif bank_label:
+            merchant = f"{bank_label} Account Debit"
+        else:
+            merchant = sender or "Unknown Merchant"
 
     tx_type = (
-        TxType.TRANSFER_INTERNAL if is_cc_bill else (TxType.REFUND if is_refund else TxType.EXPENSE)
+        TxType.TRANSFER_INTERNAL
+        if (is_cc_bill or is_investment)
+        else (TxType.REFUND if is_refund else TxType.EXPENSE)
     )
     ranked = rank_accounts(
         accounts=accounts,

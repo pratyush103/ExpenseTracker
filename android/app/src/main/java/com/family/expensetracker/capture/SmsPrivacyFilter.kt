@@ -46,6 +46,21 @@ object SmsPrivacyFilter {
         RegexOption.IGNORE_CASE,
     )
 
+    private val ignoreIfPaidRegex = Regex(
+        "\\b(?:pls\\.?|please\\s+)?ignore\\s+if\\s+(?:already\\s+)?paid\\b.*",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val futureRefundRegex = Regex(
+        "\\b(?:if\\s+(?:your\\s+account\\s+has\\s+been\\s+)?debited.*|will\\s+be\\s+(?:refunded|reversed).*)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val itRefundCreditRegex = Regex(
+        "\\bit\\s+refund\\b.*\\bcredited\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val nonExpenseFinancialRegex = Regex(
         "\\b(?:upi[\\s-]*mandate|e[\\s-]*mandate|auto[\\s-]*pay\\s+mandate|standing\\s+instruction|" +
             "collect\\s+request|mandate\\s+(?:has\\s+been\\s+|is\\s+|successfully\\s+)?(?:created|registered|modified|" +
@@ -53,9 +68,13 @@ object SmsPrivacyFilter {
             "approve\\s+(?:the\\s+)?(?:mandate|collect|request)|pre[\\s-]*debit\\s+notification|" +
             "upcoming\\s+(?:auto[\\s-]*debit|emi|mandate|si)|" +
             "(?:txn|transaction|payment)\\s+(?:has\\s+)?(?:failed|declined|unsuccessful)|" +
+            "(?:was|is|has\\s+been)\\s+(?:unsuccessful|failed|declined)|" +
+            "(?:payment|txn|transaction).{0,80}\\b(?:failed|declined|unsuccessful)|" +
             "declined\\s+due\\s+to|insufficient\\s+(?:balance|funds)|could\\s+not\\s+be\\s+processed|" +
-            "(?:total|minimum)\\s+(?:amount\\s+)?due|statement\\s+(?:has\\s+been\\s+)?(?:generated|is\\s+ready)|" +
-            "bill\\s+is\\s+due|payment\\s+due\\s+date)\\b",
+            "(?:total|minimum|min\\.?)\\s+(?:amount\\s+)?due|statement\\s+(?:has\\s+been\\s+)?(?:generated|is\\s+ready)|" +
+            "bill\\s+is\\s+due|payment\\s+due\\s+date|new\\s+bill\\s+alert|pay\\s+now!?|last\\s+day\\s+to\\s+pay|" +
+            "amount\\s+payable\\s+is|\\bis\\s+due\\s+on\\b|\\bdue\\s+by\\b|" +
+            "outstanding\\s+of\\s+(?:rs\\.?|inr|₹).{0,60}\\bis\\s+due\\b)\\b",
         RegexOption.IGNORE_CASE,
     )
 
@@ -72,27 +91,36 @@ object SmsPrivacyFilter {
         val cleanBody = body.trim()
         if (cleanBody.isEmpty()) return false
 
-        // Hard drop OTPs, auth codes, and promotions.
+        // Hard drop OTPs, auth codes, promotions, and incoming IT refund credits.
         if (hardDropRegex.containsMatchIn(cleanBody)) return false
+        if (itRefundCreditRegex.containsMatchIn(cleanBody)) return false
+
+        // Strip disclaimers so "Ignore if paid" never counts as a debit and
+        // "will be refunded" never disguises an unsuccessful bill payment.
+        val strippedBody = ignoreIfPaidRegex.replace(futureRefundRegex.replace(cleanBody, ""), "")
 
         // Hard drop incoming credits/deposits unless it is explicitly a refund or reversal.
-        if (incomingCreditRegex.containsMatchIn(cleanBody) && !refundRegex.containsMatchIn(cleanBody)) {
+        if (incomingCreditRegex.containsMatchIn(strippedBody) && !refundRegex.containsMatchIn(strippedBody)) {
             return false
         }
 
         // Drop non-expense financial notices (UPI mandates, collect requests, pre-debit reminders,
-        // declined payments, due-date notices) unless an actual past-tense debit occurred.
-        val bodyWithoutFuture = futureDebitRegex.replace(cleanBody, "")
-        val hasExecutedDebit = executedDebitRegex.containsMatchIn(bodyWithoutFuture) &&
-            !Regex("\\b(?:failed|declined|unsuccessful|could\\s+not\\s+be\\s+processed)\\b", RegexOption.IGNORE_CASE)
-                .containsMatchIn(cleanBody)
-        if ((futureDebitRegex.containsMatchIn(cleanBody) || nonExpenseFinancialRegex.containsMatchIn(cleanBody)) &&
+        // declined/unsuccessful payments, due-date notices) unless an actual past-tense debit occurred.
+        val isFailedPayment = Regex(
+            "\\b(?:failed|declined|unsuccessful|could\\s+not\\s+be\\s+processed)\\b",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(cleanBody)
+        if (isFailedPayment) return false
+
+        val bodyWithoutFuture = futureDebitRegex.replace(strippedBody, "")
+        val hasExecutedDebit = executedDebitRegex.containsMatchIn(bodyWithoutFuture)
+        if ((futureDebitRegex.containsMatchIn(strippedBody) || nonExpenseFinancialRegex.containsMatchIn(strippedBody)) &&
             !hasExecutedDebit
         ) {
             return false
         }
 
         // Must contain an INR amount AND a debit/spend/toll/refund signal.
-        return amountRegex.containsMatchIn(cleanBody) && txnKeywordRegex.containsMatchIn(cleanBody)
+        return amountRegex.containsMatchIn(strippedBody) && txnKeywordRegex.containsMatchIn(strippedBody)
     }
 }

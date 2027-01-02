@@ -10,6 +10,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app.auth import get_current_member
+from app.config import Settings, get_settings
 from app.logging_utils import format_ist, get_logger, indian_fy, log_event, month_key
 from app.models.schemas import (
     AccountRecord,
@@ -113,13 +114,16 @@ def get_recent_expenses(
     start_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     category: str | None = Query(default=None),
+    payer: str | None = Query(default=None),
     q: str | None = Query(default=None),
     sort_by: str = Query(default="date", pattern="^(date|amount|alpha)$"),
     sort_dir: str = Query(default="desc", pattern="^(asc|desc)$"),
     _member: str = Depends(get_current_member),
+    settings: Settings = Depends(get_settings),
 ) -> list[StagedTransaction]:
     items = request.app.state.repo.list_staged_transactions()
     use_custom_range = bool(start_date or end_date)
+    payer_filter = payer.strip().lower() if payer and payer.strip() else None
     query_tokens = [tok for tok in (q or "").strip().lower().split() if tok]
     visible = [
         tx
@@ -135,6 +139,15 @@ def get_recent_expenses(
             )
         )
         and (tx.category.lower() == category.lower() if category else True)
+        and (
+            True
+            if payer_filter is None
+            else (
+                (tx.payer not in settings.members)
+                if payer_filter == "shared"
+                else ((tx.payer or "").strip().lower() == payer_filter)
+            )
+        )
         and _matches_search_query(tx, query_tokens)
     ]
     if sort_by == "amount":
@@ -439,6 +452,8 @@ def get_expense(
 @router.post("/reparse-pending", response_model=ReparsePendingResponse)
 def reparse_pending_expenses(
     request: Request,
+    include_confirmed: bool = Query(default=False),
+    payer: str | None = Query(default=None),
     member_id: str = Depends(get_current_member),
 ) -> ReparsePendingResponse:
     repo = request.app.state.repo
@@ -447,9 +462,11 @@ def reparse_pending_expenses(
     staged = repo.list_staged_transactions()
     accounts = list(repo.get_accounts())
     categories = repo.get_categories()
+    payer_filter = payer.strip().lower() if payer and payer.strip() else None
 
     new_accounts: list[AccountRecord] = []
     updates: list[StagedTransaction] = []
+    updated_ids: set[str] = set()
     scanned = 0
     confirmed = 0
     updated_still_pending = 0
@@ -458,7 +475,11 @@ def reparse_pending_expenses(
     now_str = format_ist()
 
     for tx in staged:
-        if tx.status != TxStatus.PENDING_CLARIFICATION or tx.is_locked_by_user:
+        if tx.is_locked_by_user or tx.status == TxStatus.MERGED_AUTO:
+            continue
+        if payer_filter and (tx.payer or "").strip().lower() != payer_filter:
+            continue
+        if not include_confirmed and tx.status != TxStatus.PENDING_CLARIFICATION:
             continue
         raw_ev = next(
             (
@@ -484,6 +505,7 @@ def reparse_pending_expenses(
             tx.notes = f"Auto-dismissed incoming credit | {snippet[:140]}"
             tx.updated_at_ist = now_str
             updates.append(tx)
+            updated_ids.add(tx.tx_id)
             dismissed_credits += 1
             continue
 
@@ -495,6 +517,7 @@ def reparse_pending_expenses(
             tx.notes = f"Non-expense financial SMS ({non_exp_reason}) | {snippet[:140]}"
             tx.updated_at_ist = now_str
             updates.append(tx)
+            updated_ids.add(tx.tx_id)
             dismissed_non_expense += 1
             continue
 
@@ -542,6 +565,54 @@ def reparse_pending_expenses(
         else:
             updated_still_pending += 1
         updates.append(tx)
+        updated_ids.add(tx.tx_id)
+
+    # Mark ICICI InfoBIL*BPAY / InfoBIL*ONL bank debits paired with a same-day (±1 day),
+    # same-amount (±₹1) CC Bill Payment or failed bill payment as TRANSFER_INTERNAL.
+    cc_bill_refs: list[tuple[str, datetime, float]] = []
+    for tx in staged:
+        low_notes = (tx.notes or "").lower()
+        is_cc_ref = (
+            tx.tx_type == TxType.TRANSFER_INTERNAL and ("card" in low_notes or "sbic" in low_notes)
+        ) or ("unsuccessful" in low_notes and "bill payment" in low_notes)
+        if not is_cc_ref:
+            continue
+        dt_ref = _parse_sort_dt(tx.tx_datetime_ist)
+        if dt_ref == datetime.min:
+            continue
+        cc_bill_refs.append(((tx.payer or "").strip().lower(), dt_ref, round(float(tx.amount_net), 2)))
+
+    if cc_bill_refs:
+        for tx in staged:
+            if tx.is_locked_by_user or tx.status == TxStatus.MERGED_AUTO:
+                continue
+            if tx.tx_type == TxType.TRANSFER_INTERNAL and not tx.include_in_spend:
+                continue
+            if payer_filter and (tx.payer or "").strip().lower() != payer_filter:
+                continue
+            low_notes = (tx.notes or "").lower()
+            if "infobil*bpay" not in low_notes and "infobil*onl" not in low_notes:
+                continue
+            dt_tx = _parse_sort_dt(tx.tx_datetime_ist)
+            if dt_tx == datetime.min:
+                continue
+            tx_payer = (tx.payer or "").strip().lower()
+            tx_amt = round(float(tx.amount_net), 2)
+            matched = any(
+                ref_payer == tx_payer
+                and abs(tx_amt - ref_amt) <= 1.0
+                and abs((dt_tx - ref_dt).total_seconds()) <= 86400.0
+                for ref_payer, ref_dt, ref_amt in cc_bill_refs
+            )
+            if matched:
+                tx.tx_type = TxType.TRANSFER_INTERNAL
+                tx.include_in_spend = False
+                tx.merchant_canonical = "Credit Card BillPay Debit"
+                tx.category = "Utilities & Bills"
+                tx.updated_at_ist = now_str
+                if tx.tx_id not in updated_ids:
+                    updates.append(tx)
+                    updated_ids.add(tx.tx_id)
 
     created_ids: list[str] = []
     if new_accounts:

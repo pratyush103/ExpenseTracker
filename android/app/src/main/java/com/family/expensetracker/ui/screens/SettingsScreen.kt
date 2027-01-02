@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -255,7 +256,8 @@ fun SettingsScreen(
                                 savedMessage = "Saved securely in EncryptedSharedPreferences"
                             },
                             modifier = Modifier.weight(1f),
-                        ) { Text("Save Credentials") }
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        ) { Text("Save Credentials", maxLines = 1, softWrap = false) }
                     } else {
                         Button(
                             onClick = {
@@ -263,7 +265,8 @@ fun SettingsScreen(
                                 savedMessage = ""
                             },
                             modifier = Modifier.weight(1f),
-                        ) { Text("Edit Credentials") }
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        ) { Text("Edit Credentials", maxLines = 1, softWrap = false) }
                     }
                     OutlinedButton(
                         onClick = {
@@ -271,7 +274,8 @@ fun SettingsScreen(
                         },
                         enabled = sheetUrl.isNotBlank(),
                         modifier = Modifier.weight(1f),
-                    ) { Text("Open Sheet") }
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    ) { Text("Open Sheet", maxLines = 1, softWrap = false) }
                 }
                 if (savedMessage.isNotBlank()) {
                     Text(savedMessage, style = MaterialTheme.typography.labelMedium)

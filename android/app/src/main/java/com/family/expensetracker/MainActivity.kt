@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
                 var customStartDate by remember { mutableStateOf<String?>(null) }
                 var customEndDate by remember { mutableStateOf<String?>(null) }
                 var selectedCategory by remember { mutableStateOf<String?>(null) }
+                var selectedMember by remember { mutableStateOf(prefs.activitySelectedMember) }
                 var searchQuery by remember { mutableStateOf("") }
                 var sortBy by remember { mutableStateOf("date") } // "date" | "amount" | "alpha"
                 var sortDir by remember { mutableStateOf("desc") } // "asc" | "desc"
@@ -200,6 +201,7 @@ class MainActivity : ComponentActivity() {
                                 startDate = startArg,
                                 endDate = endArg,
                                 category = selectedCategory,
+                                payer = selectedMember,
                                 q = qArg,
                                 sortBy = sortBy,
                                 sortDir = sortDir,
@@ -240,6 +242,7 @@ class MainActivity : ComponentActivity() {
                                         fy = fyArg,
                                         startDate = startArg,
                                         endDate = endArg,
+                                        payer = selectedMember,
                                     )
                                 }
                                 val recDeferred = async {
@@ -251,6 +254,7 @@ class MainActivity : ComponentActivity() {
                                         startDate = startArg,
                                         endDate = endArg,
                                         category = selectedCategory,
+                                        payer = selectedMember,
                                         q = qArg,
                                         sortBy = sortBy,
                                         sortDir = sortDir,
@@ -353,6 +357,7 @@ class MainActivity : ComponentActivity() {
                                         fy = fyArg,
                                         startDate = startArg,
                                         endDate = endArg,
+                                        payer = selectedMember,
                                     )
                                 }
                                 val recDeferred = async {
@@ -364,6 +369,7 @@ class MainActivity : ComponentActivity() {
                                         startDate = startArg,
                                         endDate = endArg,
                                         category = selectedCategory,
+                                        payer = selectedMember,
                                         q = qArg,
                                         sortBy = sortBy,
                                         sortDir = sortDir,
@@ -461,7 +467,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(summaryScope, customStartDate, customEndDate) {
+                LaunchedEffect(summaryScope, customStartDate, customEndDate, selectedMember) {
                     if (!showSettings && hasLoadedOnce) refreshScope(showLoading = true)
                 }
 
@@ -628,6 +634,12 @@ class MainActivity : ComponentActivity() {
                                     },
                                     selectedCategory = selectedCategory,
                                     onCategorySelect = { selectedCategory = it },
+                                    selectedMember = selectedMember,
+                                    onMemberSelect = { next ->
+                                        selectedMember = next
+                                        prefs.activitySelectedMember = next
+                                        selectedCategory = null
+                                    },
                                     sortBy = sortBy,
                                     sortDir = sortDir,
                                     onSortChange = { newBy, newDir ->

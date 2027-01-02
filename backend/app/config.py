@@ -47,17 +47,18 @@ class Settings(BaseSettings):
     gmail_alert_senders: str = "alerts@hdfcbank.net,alerts@icicibank.com,noreply@idfcfirstbank.com"
 
     # Self-hosted OTA metadata
-    ota_latest_version_code: int = 15
-    ota_latest_version_name: str = "1.2.3"
+    ota_latest_version_code: int = 16
+    ota_latest_version_name: str = "1.2.4"
     ota_download_url: str = (
-        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.2.3-test.1/app-release.apk"
+        "https://github.com/pratyush103/ExpenseTracker/releases/download/v1.2.4-test.1/app-release.apk"
     )
-    ota_sha256: str = "715334da30e3a4e37eb1d77e0b7714b53ba8306241e3916c3dc4adb8166ba268"
+    ota_sha256: str = "ae71e9e16bcc1e0713fc016bdc7a9df2a7c04d160cacdc51229eb9fdd5957f21"
     ota_release_notes: str = (
-        "Added upfront deduplication ('Link to matching SMS' toggle — links uploaded bills/PDFs "
-        "to existing matching SMS transactions & enriches GST breakdown without creating "
-        "duplicates) and Supporting Documents section in transaction modal with 'Attach "
-        "Supporting Document' (Choose File/Gallery or Take Photo)."
+        "Added persisted single-member filter on Activity (tap any member bar to filter totals, "
+        "categories & transactions across restarts), fixed SMS filter dropping unpaid bill-due "
+        "reminders ('Ignore if paid'), unsuccessful bill payments & IT refund credits, stopped CC "
+        "bill payments & FD/RBI Bond/IPO investments from inflating spend, cleaned bank helpline/"
+        "account-mode parsing, kept Settings Credential buttons single-line, and stopped 401 retry loops."
     )
 
     # Limits

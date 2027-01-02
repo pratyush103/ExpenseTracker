@@ -413,8 +413,8 @@ def test_ota_version_endpoint():
     resp = client.get("/api/ota/version", headers={"Authorization": "Bearer tok-p1"})
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version_code"] == 15
-    assert data["version_name"] == "1.2.3"
+    assert data["version_code"] == 16
+    assert data["version_name"] == "1.2.4"
     assert len(data["sha256"]) == 64
     assert data["download_url"].endswith("/app-release.apk")
 
@@ -861,7 +861,7 @@ def test_mandate_non_expense_filtering_and_sbi_cbssbi_six_digit_account():
 def test_iso_date_only_chronological_sort_get_tx_category_filter_and_retag():
     client, repo, _ = _make_client()
 
-    # Date-only ISO string (e.g. IT refund) must parse as 2026-08-30, NOT 2030-08-26!
+    # Date-only ISO string must parse as 2026-08-30, NOT 2030-08-26!
     r_iso = client.post(
         "/api/ingest",
         headers={"Authorization": "Bearer tok-p1"},
@@ -869,8 +869,8 @@ def test_iso_date_only_chronological_sort_get_tx_category_filter_and_retag():
             "source_channel": "SMS",
             "sender_or_origin": "JD-SBIBNK-S",
             "raw_text": (
-                "Dear Customer, For PAN XXXXXX797P, An IT Refund amount of Rs 13070 "
-                "for AY-2026-27 has been credited to your account XXXXXXXXXX0017 on 2026-08-30. -SBI"
+                "Rs. 13070 debited from A/c XXXXXXXXXX0017 to ACME SUPPLIES "
+                "on 2026-08-30. -SBI"
             ),
             "timestamp_ist": "2026-08-30 09:00:00",
         },
@@ -1963,3 +1963,265 @@ def test_upfront_dedup_links_receipt_to_sms_and_attach_supporting_documents():
     up_names = [u["file_name"] for u in uploads]
     assert "spice_garden_bill.jpg" in up_names
     assert "spice_gst_invoice.pdf" in up_names
+
+
+def test_member_filter_on_summary_and_recent():
+    client, repo, _ = _make_client()
+    repo.append_staged_transactions_batch(
+        [
+            StagedTransaction(
+                tx_id="tx-m-p1",
+                tx_datetime_ist="2026-12-10 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="Cafe One",
+                category="Dining & Food",
+                amount_subtotal=200.0,
+                amount_gross=200.0,
+                amount_net=200.0,
+                payer="p1",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                updated_at_ist="2026-12-10 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-m-p2",
+                tx_datetime_ist="2026-12-11 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="Metro Pass",
+                category="Transport / Cab / Toll / Metro",
+                amount_subtotal=500.0,
+                amount_gross=500.0,
+                amount_net=500.0,
+                payer="p2",
+                logged_by="p2",
+                status=TxStatus.CONFIRMED,
+                updated_at_ist="2026-12-11 10:00:00",
+            ),
+            StagedTransaction(
+                tx_id="tx-m-shared",
+                tx_datetime_ist="2026-12-12 10:00:00",
+                indian_fy="FY2026-27",
+                month_key="2026-12",
+                merchant_canonical="Office Tea",
+                category="Dining & Food",
+                amount_subtotal=100.0,
+                amount_gross=100.0,
+                amount_net=100.0,
+                payer="shared",
+                logged_by="p1",
+                status=TxStatus.CONFIRMED,
+                updated_at_ist="2026-12-12 10:00:00",
+            ),
+        ]
+    )
+    h = {"Authorization": "Bearer tok-p2"}
+
+    # Summary filtered to p2 keeps ALL members in by_member, but scopes total & by_category to p2.
+    s_p2 = client.get("/api/summary?fy=FY2026-27&payer=p2", headers=h).json()
+    assert s_p2["total_net_spend_inr"] == 500.0
+    assert [c["category_name"] for c in s_p2["by_category"]] == ["Transport / Cab / Toll / Metro"]
+    member_map = {m["member_id"]: m["net_spend_inr"] for m in s_p2["by_member"]}
+    assert member_map["p1"] == 200.0
+    assert member_map["p2"] == 500.0
+    assert member_map["shared"] == 100.0
+
+    # Summary filtered to shared scopes total strictly to shared.
+    s_shared = client.get("/api/summary?fy=FY2026-27&payer=shared", headers=h).json()
+    assert s_shared["total_net_spend_inr"] == 100.0
+
+    # Recent filtered to p2 returns only p2 transactions.
+    r_p2 = client.get("/api/expenses/recent?fy=FY2026-27&payer=p2", headers=h).json()
+    assert [t["tx_id"] for t in r_p2] == ["tx-m-p2"]
+
+    r_shared = client.get("/api/expenses/recent?fy=FY2026-27&payer=shared", headers=h).json()
+    assert [t["tx_id"] for t in r_shared] == ["tx-m-shared"]
+
+
+def test_utkarsh_sms_patterns_bill_due_cc_bills_investments_and_merchants():
+    from app.models.schemas import PaymentMode, TxType
+    from app.repositories.memory_repo import default_categories
+    from app.services.tier1_parser import (
+        classify_non_expense_financial_sms,
+        is_incoming_credit_only,
+        parse_tier1_sms,
+    )
+
+    cats = default_categories()
+
+    # 1. Bill due reminders ending in "Ignore if paid" MUST be dropped as non-expense.
+    due_alerts = [
+        "New Bill Alert: Your SBI Card Bill 0071 of Rs.190906.75 is due on 02-Sep-2026. To pay, login to HDFC Bank Net/Mobile Banking>BillPay T&C. Ignore if paid",
+        "Pay Now! SBIC00000NATDN Bill 0071 of Rs.204083.41 is due on 03-May-2026. Use HDFC Bank NetBanking or Mobile App > BillPay T&C. Ignore if paid",
+        "Last day to pay SBI Card bill of Rs 135965.39 for 4944. To pay visit icici.co/ICICIT/k/DUvfEetn4ZV . Ignore if paid-ICICI Bank.",
+        "Dear Customer, for a/c 153355937, amount payable is Rs.3260, due by 2026-07-02. To pay now click https://1im.in/ADANIE/X4dKasg. Pls ignore if already paid",
+        "Dear SBI Cardholder, outstanding of Rs. 115810.00, on your credit card ending 4944 is due on 03-DEC-26. Min. Amount Due: Rs. 2316.00. Please ignore if already paid.",
+    ]
+    for sms in due_alerts:
+        assert classify_non_expense_financial_sms(sms) == "STATEMENT_OR_DUE_NOTICE", sms
+        assert parse_tier1_sms(sms, "VM-HDFCBK-S", "p2", [], cats) is None
+
+    # 2. Failed/unsuccessful bill payment with "will be refunded" MUST be dropped.
+    failed = "Dear Customer, your bill payment towards biller SBI Card of amount Rs 190906.75 was unsuccessful. If your account has been debited, it will be refunded in 5 working days."
+    assert classify_non_expense_financial_sms(failed) == "PAYMENT_DECLINED"
+    assert parse_tier1_sms(failed, "VM-ICICIT-S", "p2", [], cats) is None
+
+    # 3. Incoming IT refund credit MUST be treated as credit-only.
+    it_ref = "Dear Customer, For PAN XXXXXX414R, An IT Refund amount of Rs 79740 for AY-2026-27 has been credited to your account XXXXXXXXXX6413 on 2026-10-02. -SBI"
+    assert is_incoming_credit_only(it_ref) is True
+
+    # 4. Credit card bill payments MUST be TRANSFER_INTERNAL.
+    cc_bills = [
+        ("VM-ICICIT-S", "SBI Card bill of Rs 59297.00 for Last 4 digit of primary credit card number 4944 paid on 23-08-2026 04:17 PM. Txn ID: IC3162350000001YLX24-ICICI Bank"),
+        ("VM-HDFCBK-S", "Bill Paid! SBIC00000NATDN Bill 5306 of Rs. 60000.00 paid on 25-Apr-2026 from HDFC Bank Account 1332. BillPay Ref: HGALP026350173119050"),
+        ("AX-HDFCBK-S", "UPDATE: INR 20,094.52 debited from HDFC Bank XX1332 on 01-JUN-26. Info: HGALP0102F0555542134-SBICard-BILLPAY-XXXXXXXXXX2917. Avl bal:INR 11,67,609.81"),
+        ("VD-HDFCBK-S", "UPDATE: INR 39,817.06 debited from HDFC Bank XX1332 on 30-APR-26. Info: SI HGALP04B040175226662 SBI Car-30/04/26."),
+    ]
+    for sender, sms in cc_bills:
+        parsed = parse_tier1_sms(sms, sender, "p2", [], cats)
+        assert parsed is not None, sms
+        assert parsed.tx_type == TxType.TRANSFER_INTERNAL, sms
+
+    # 5. Investments (FD, RBI Bonds, IPO) MUST be TRANSFER_INTERNAL.
+    investments = [
+        ("AD-HDFCBK-S", "UPDATE: INR 4,86,966.00 debited from HDFC Bank XX1332 on 06-MAY-26. Info: FD through NET-XXXXXXXXXX8889:AMBADNYA TECHNISCHE LLP. Avl bal:INR 25,25,349.50"),
+        ("VM-HDFCBK-S", "Rs. 84000 is debited from A/c XX6413 to buy RBI Bonds online. Reference No. - 2610054610733. Not you? Call 18002586161"),
+        ("VA-ICICIT-S", "Your ICICI Bank account no XXXXXXXXX725 has been debited by an amount of INR 13428.00, against the JIO PLATFORMS LTD on 27-10-2026 towards allotment."),
+        ("VA-ICICIT-S", "ICICI Bank Acc XX725 debited Rs. 13,428.00 on 27-Oct-26 InfoEBA*IPO JIOPL.Avl Bal Rs. 9,98,853.57.To dispute call 18002662 or SMS BLOCK 725 to 9215676766"),
+    ]
+    for sender, sms in investments:
+        parsed = parse_tier1_sms(sms, sender, "p2", [], cats)
+        assert parsed is not None, sms
+        assert parsed.tx_type == TxType.TRANSFER_INTERNAL, sms
+
+    # 6. ICICI Acc XX725 must be NETBANKING (not CREDIT_CARD), and no phone/helpline merchants.
+    icici_clg = parse_tier1_sms(
+        "ICICI Bank Acc XX725 debited Rs. 5,00,000.00 on 22-Jul-26 InfoCLG*POST MAST.Avl Bal Rs. 11,15,034.68.To dispute call 18002662 or SMS BLOCK 725 to 9215676766",
+        "BT-ICICIT-S",
+        "p2",
+        [],
+        cats,
+    )
+    assert icici_clg is not None
+    assert icici_clg.payment_mode == PaymentMode.NETBANKING
+    assert "9215676766" not in icici_clg.merchant_canonical
+    assert "CLG*POST MAST" in icici_clg.merchant_canonical
+
+    hdfc_mt = parse_tier1_sms(
+        "Amt Deducted! Rs.5,00,000.00 from your HDFC Bank A/c XX1332 for Money Transfer via HDFC Bank Online Banking. Not you?Call 18002586161/SMS BLOCK OB to 7308080808",
+        "VM-HDFCBK-S",
+        "p2",
+        [],
+        cats,
+    )
+    assert hdfc_mt is not None
+    assert "7308080808" not in hdfc_mt.merchant_canonical
+
+    idfc_gen = parse_tier1_sms(
+        "Your A/C XXXXX517307 is debited by INR 8,95,956.43 on 08/05/26 17:30. New Bal :INR 1,04,246.13. Call us on 180010888 for dispute. Team IDFC FIRST Bank",
+        "VA-IDFCFB-S",
+        "p2",
+        [],
+        cats,
+    )
+    assert idfc_gen is not None
+    assert "180010888" not in idfc_gen.merchant_canonical
+    assert "for dispute" not in idfc_gen.merchant_canonical.lower()
+
+    # 7. Real merchant extraction for SBI Card spend & AdaniMumbai Bill Paid!
+    sbi_spend = parse_tier1_sms(
+        "Rs.3,749.00 spent on your SBI Credit Card ending 0071 at DISTRICT on 05/04/26. Trxn. not done by you? Report at https://sbicard.com/Dispute",
+        "VA-SBICRD-S",
+        "p2",
+        [],
+        cats,
+    )
+    assert sbi_spend is not None
+    assert sbi_spend.merchant_canonical == "DISTRICT"
+
+    adani = parse_tier1_sms(
+        "Bill Paid! AdaniMumbai Bill 153355937 of Rs. 3180.00 paid on 12-Nov-2026 from HDFC Bank Account XXXXXXXXXX6413. BillPay Ref: HGAMP079440679584417",
+        "JM-HDFCBK-S",
+        "p2",
+        [],
+        cats,
+    )
+    assert adani is not None
+    assert adani.merchant_canonical == "AdaniMumbai"
+
+
+def test_reparse_include_confirmed_cleans_p2_and_links_infobil_bpay():
+    client, repo, _ = _make_client()
+    h = {"Authorization": "Bearer tok-p2"}
+
+    # Seed raw events + confirmed transactions for p2 (and 1 untouched p1 transaction).
+    raw_rows = [
+        ("raw-u1", "VM-HDFCBK-S", "New Bill Alert: Your SBI Card Bill 0071 of Rs.190906.75 is due on 02-Sep-2026. To pay, login to HDFC Bank Net/Mobile Banking>BillPay T&C. Ignore if paid"),
+        ("raw-u2", "VM-ICICIT-S", "Dear Customer, your bill payment towards biller SBI Card of amount Rs 190906.75 was unsuccessful. If your account has been debited, it will be refunded in 5 working days."),
+        ("raw-u3", "VM-ICICIT-S", "SBI Card bill of Rs 59297.00 for Last 4 digit of primary credit card number 4944 paid on 23-08-2026 04:17 PM. Txn ID: IC3162350000001YLX24-ICICI Bank"),
+        ("raw-u4", "JD-ICICIT-S", "ICICI Bank Acc XX725 debited Rs. 59,297.00 on 23-Aug-26 InfoBIL*BPAY*0000.Avl Bal Rs. 10,32,058.52.To dispute call 18002662 or SMS BLOCK 725 to 9215676766"),
+        ("raw-u5", "AD-HDFCBK-S", "UPDATE: INR 4,86,966.00 debited from HDFC Bank XX1332 on 06-MAY-26. Info: FD through NET-XXXXXXXXXX8889:AMBADNYA TECHNISCHE LLP. Avl bal:INR 25,25,349.50"),
+    ]
+    for rid, sender, txt in raw_rows:
+        repo.append_raw_event(
+            RawEventRecord(
+                raw_event_id=rid,
+                received_at_ist="2026-08-23 16:17:00",
+                source_channel=SourceChannel.SMS,
+                logged_by="p2",
+                payload_sha256=f"sha-{rid}",
+                sender_or_origin=sender,
+                raw_text=txt,
+                status=RawEventStatus.PARSED,
+            )
+        )
+
+    staged_rows = [
+        ("tx-u1", "2026-08-14 10:00:00", "02-Sep-2026", 190906.75, "p2", "raw-u1"),
+        ("tx-u2", "2026-08-24 10:00:00", "SBI Card", 190906.75, "p2", "raw-u2"),
+        ("tx-u3", "2026-08-23 16:17:00", "VM-ICICIT-S", 59297.00, "p2", "raw-u3"),
+        ("tx-u4", "2026-08-23 16:18:00", "9215676766", 59297.00, "p2", "raw-u4"),
+        ("tx-u5", "2026-05-06 10:00:00", "06-May-26", 486966.00, "p2", "raw-u5"),
+        ("tx-p1-safe", "2026-08-23 12:00:00", "Keep Me", 123.00, "p1", "raw-p1-none"),
+    ]
+    repo.append_staged_transactions_batch(
+        [
+            StagedTransaction(
+                tx_id=tid,
+                tx_datetime_ist=dt,
+                indian_fy="FY2026-27",
+                month_key=dt[:7],
+                merchant_canonical=merch,
+                category="Utilities & Bills",
+                amount_subtotal=amt,
+                amount_gross=amt,
+                amount_net=amt,
+                payer=payer,
+                logged_by=payer,
+                status=TxStatus.CONFIRMED,
+                include_in_spend=True,
+                merged_raw_event_ids=[rid],
+                updated_at_ist=dt,
+            )
+            for tid, dt, merch, amt, payer, rid in staged_rows
+        ]
+    )
+
+    resp = client.post(
+        "/api/expenses/reparse-pending?include_confirmed=true&payer=p2",
+        headers=h,
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["dismissed_non_expense"] == 2
+    assert repo.get_staged_transaction("tx-u1").status == TxStatus.MERGED_AUTO
+    assert repo.get_staged_transaction("tx-u2").status == TxStatus.MERGED_AUTO
+    assert repo.get_staged_transaction("tx-u3").tx_type == TxType.TRANSFER_INTERNAL
+    assert repo.get_staged_transaction("tx-u3").include_in_spend is False
+    assert repo.get_staged_transaction("tx-u4").tx_type == TxType.TRANSFER_INTERNAL
+    assert repo.get_staged_transaction("tx-u4").include_in_spend is False
+    assert repo.get_staged_transaction("tx-u5").tx_type == TxType.TRANSFER_INTERNAL
+    assert repo.get_staged_transaction("tx-u5").include_in_spend is False
+    assert repo.get_staged_transaction("tx-p1-safe").status == TxStatus.CONFIRMED
+    assert repo.get_staged_transaction("tx-p1-safe").include_in_spend is True

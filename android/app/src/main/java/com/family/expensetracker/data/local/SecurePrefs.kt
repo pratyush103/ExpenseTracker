@@ -62,5 +62,9 @@ class SecurePrefs(context: Context) {
         get() = prefs.getString("categories_etag", "") ?: ""
         set(value) = prefs.edit().putString("categories_etag", value).apply()
 
+    var activitySelectedMember: String?
+        get() = prefs.getString("activity_selected_member", "")?.trim()?.ifBlank { null }
+        set(value) = prefs.edit().putString("activity_selected_member", value?.trim().orEmpty()).apply()
+
     fun isConfigured(): Boolean = apiBaseUrl.isNotBlank() && bearerToken.isNotBlank()
 }
